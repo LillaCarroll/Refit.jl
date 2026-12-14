@@ -66,13 +66,16 @@ Returns `(forward_model, bin_edges)`:
 - `forward_model(params, Val(:with_variance))`: `(counts = ..., variance = ...)`, the
   predicted counts per kept bin and their variance from the finite number of simulated
   events, for [`mc_stat_likelihood`](@ref)
+- `forward_model(params, Val(:event_weights))`: what [`check_mc_stat`](@ref) needs
 
 The variance of a component in bin `i` is `(activity * norm * g(E_i, params))^2` times the
 variance of its simulated spectrum in the bin, which is the sum of the variances of the
 bins merged by `binning`. The variance of the model is the sum over the components,
 which are separate simulations. Components that share the same `variance` histogram (the
 same object, as after [`scale_component`](@ref)) come from one simulation: their factors
-are added before they are squared. The bins are treated as independent.
+are added before they are squared. The bins are treated as independent. A bin in which a
+simulation has no event has no variance from it: the prediction of this simulation is
+taken to be exactly zero there. [`check_mc_stat`](@ref) tells when this matters.
 
 The time per call grows with the number of bins times the number of components. An
 `activity` function adds about 0.1 microseconds per call, an `analytic` function a call
@@ -110,11 +113,17 @@ function build_forward_model(
     # counts are times `norm`. Merged bins add their variances, so the variance histogram
     # is rebinned like the spectrum. The components that share a variance histogram are
     # one simulation, and form one group
-    variance_groups = @NamedTuple{members::Vector{Int}, variance::Vector{Float64}}[]
+    variance_groups =
+        @NamedTuple{members::Vector{Int}, variance::Vector{Float64}, event_weight::Float64}[]
     for hist in unique(objectid, [s.variance for s in specs if !isnothing(s.variance)])
         members = findall(s -> s.variance === hist, specs)
         in_bins = first(select_bins(hist; binning, e_low, e_high)) .* norm^2
-        push!(variance_groups, (members = members, variance = in_bins))
+        # what one simulated event adds to the prediction, for an activity of 1: the
+        # variance of the whole spectrum over its counts. The spectrum of n events of
+        # weight w has the counts n w and the variance n w^2
+        simulated = sum(specs[first(members)].pdf.weights)
+        event_weight = simulated > 0 ? norm * sum(hist.weights) / simulated : 0.0
+        push!(variance_groups, (; members, variance = in_bins, event_weight))
     end
     # the energies in keV at which analytic functions are evaluated, `points_per_bin` of
     # them in every bin: the centres of that many equal parts of the bin
@@ -251,6 +260,30 @@ function build_forward_model(
             variance .+= total .^ 2 .* group.variance
         end
         return (counts = pred, variance = variance)
+    end
+    # for `check_mc_stat`: for every simulation with a variance the names of its
+    # components, the counts that one simulated event adds to each bin, the bins in which
+    # it has no event, and the prediction of the model
+    function forward_model(params::NamedTuple, ::Val{:event_weights})
+        a = activities(params)
+        T = _number_type(params)
+        pred = forward_model(params)
+        return map(variance_groups) do group
+            total = zeros(T, length(bin_low))
+            for k in group.members
+                if isnothing(specs[k].analytic)
+                    total .+= a[k]
+                else
+                    add_analytic!(total, a[k], specs[k].analytic, unit_counts, params)
+                end
+            end
+            return (
+                components = collect(names[group.members]),
+                event_weight = total .* group.event_weight,
+                empty = group.variance .== 0,
+                counts = pred,
+            )
+        end
     end
     return forward_model, (low = bin_low, high = bin_high)
 end

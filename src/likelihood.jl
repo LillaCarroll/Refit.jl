@@ -110,3 +110,60 @@ function build_likelihood(
     end
     return logfuncdensity(mc_stat ? likelihood_mc_stat : likelihood)
 end
+
+"""
+    check_mc_stat(model, params; threshold = 0.5)
+
+Check whether empty simulated bins could be a problem for a fit with `mc_stat = true`
+(see [`build_likelihood`](@ref)). `model` comes from [`build_forward_model`](@ref), and
+`params` are the fit parameters to check at, usually the best fit.
+
+If a simulation has no events in a bin, the model predicts exactly zero there, with no
+uncertainty. But zero simulated events doesn't mean zero expected: it only means the
+simulation expected about one event or fewer. So the bin could be hiding up to roughly
+one simulated event's worth of counts. That amount is the event weight: the activity
+times `norm` (times the analytic function, if there is one), divided by the number of
+simulated primaries.
+
+A bin is flagged when the simulation is empty there and the event weight is more than
+`threshold` times the statistical uncertainty of the bin, `sqrt(predicted counts + 1)`.
+Empty bins are fine when the weight is small. They are also fine where the source really
+doesn't contribute, for example above the end of its spectrum. The check can't tell that
+case apart, so look at where the flagged bins are before worrying.
+
+Each simulation with flagged bins gets a warning. To fix it, use wider bins where the
+simulation is sparse (see `binning` in [`build_forward_model`](@ref)) or simulate more
+events.
+
+Returns one named tuple per simulation that has a `variance`:
+- `components`: its component names (more than one if they share the simulation)
+- `event_weight`: the largest event weight over the bins, in counts
+- `empty_bins`: how many bins of the fit have no simulated events
+- `flagged_bins`: indices of the flagged bins, in the order of the model's bins
+
+The event weight is estimated from the whole simulated spectrum (variance divided by
+counts), which is exact when all simulated events have the same weight.
+"""
+function check_mc_stat(model::Function, params::NamedTuple; threshold::Real = 0.5)
+    threshold > 0 || throw(ArgumentError("threshold must be positive"))
+    return map(model(params, Val(:event_weights))) do s
+        uncertainty = sqrt.(s.counts .+ 1)
+        flagged = findall(s.empty .& (s.event_weight .> threshold .* uncertainty))
+        event_weight = maximum(s.event_weight; init = 0.0)
+        if !isempty(flagged)
+            name = join(s.components, ", ")
+            hidden = round(maximum(s.event_weight[flagged]); sigdigits = 2)
+            @warn "$name: the simulation has no events in $(length(flagged)) bin(s) of \
+                the fit where a single simulated event would be worth up to $hidden \
+                counts. That's not small compared to the statistical uncertainty there, \
+                and the model treats these bins as exactly zero. Try wider bins where \
+                the simulation is sparse, or simulate more events."
+        end
+        return (
+            components = s.components,
+            event_weight = event_weight,
+            empty_bins = count(s.empty),
+            flagged_bins = flagged,
+        )
+    end
+end

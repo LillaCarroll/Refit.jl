@@ -258,3 +258,80 @@ end
     wrong_length = build_likelihood([1.0, 2.0], model; mc_stat = true)
     @test_throws DimensionMismatch logdensityof(wrong_length, p)
 end
+
+@testset "check_mc_stat" begin
+    edges = 0.0:1000.0:5000.0
+    # a simulation of 40 events of weight 0.25 per primary unit, empty in two bins, and a
+    # large one of weight 0.001, empty in one bin
+    n_small = [10.0, 0.0, 20.0, 0.0, 10.0]
+    n_large = [4000.0, 3000.0, 0.0, 2000.0, 1000.0]
+    small = (
+        pdf = Histogram(edges, 0.25 .* n_small),
+        variance = Histogram(edges, 0.25^2 .* n_small),
+    )
+    large = (
+        pdf = Histogram(edges, 0.001 .* n_large),
+        variance = Histogram(edges, 0.001^2 .* n_large),
+    )
+    model, _ = build_forward_model(
+        Dict(:small => small, :large => large, :flat => (analytic = (E, p) -> p.bkg,));
+        e_low = 0,
+        e_high = 5000,
+        norm = 2,
+    )
+    p = (small = 8.0, large = 3.0, bkg = 0.001)
+
+    # one event of the small simulation is 8 * 2 * 0.25 = 4 counts, of the large one
+    # 3 * 2 * 0.001 = 0.006 counts. The prediction in the empty bins of the small one is
+    # 19 and 13 counts: 4 is more than half of sqrt(20) and of sqrt(14)
+    report =
+        @test_logs (:warn, r"small: the simulation has no events in 2 bin") check_mc_stat(
+            model,
+            p,
+        )
+    @test length(report) == 2
+    by_name = Dict(only(r.components) => r for r in report)
+    @test by_name[:small].event_weight ≈ 4.0
+    @test by_name[:small].empty_bins == 2
+    @test by_name[:small].flagged_bins == [2, 4]
+    @test by_name[:large].event_weight ≈ 0.006
+    @test by_name[:large].empty_bins == 1
+    @test isempty(by_name[:large].flagged_bins)
+
+    # a smaller activity, or a larger threshold: no bin is flagged and nothing is printed
+    quiet = @test_logs check_mc_stat(model, (small = 0.5, large = 3.0, bkg = 0.001))
+    @test all(r -> isempty(r.flagged_bins), quiet)
+    @test all(
+        r -> isempty(r.flagged_bins),
+        @test_logs check_mc_stat(model, p; threshold = 2)
+    )
+    @test_throws ArgumentError check_mc_stat(model, p; threshold = 0)
+
+    # the weight of an event follows the analytic function, bin by bin, and components
+    # of one simulation are counted together
+    shared = Dict(
+        :small => scale_component(small, (E, q) -> 1 - q.f),
+        :small_cut => scale_component(small, (E, q) -> q.f; activity = q -> q.small),
+        :large => (; large..., analytic = (E, q) -> E / 1000),
+    )
+    model, _ = build_forward_model(shared; e_low = 0, e_high = 5000, norm = 2)
+    q = (small = 8.0, large = 3.0, f = 0.3)
+    report =
+        @test_logs (:warn, r"small, small_cut: the simulation has no events") check_mc_stat(
+            model,
+            q,
+        )
+    by_name = Dict(Tuple(r.components) => r for r in report)
+    @test by_name[(:small, :small_cut)].event_weight ≈ 4.0
+    @test by_name[(:small, :small_cut)].flagged_bins == [2, 4]
+    @test by_name[(:large,)].event_weight ≈ 0.006 * 4.5
+
+    # a model without variances has nothing to check, and the model itself is unchanged
+    plain, _ = build_forward_model(Dict(:small => small.pdf); e_low = 0, e_high = 5000)
+    @test isempty(@test_logs check_mc_stat(plain, (small = 8.0,)))
+
+    # the sum of models checks the simulations of all of them
+    total = summed_model([model, model])
+    report = @test_logs (:warn,) (:warn,) check_mc_stat(total, q)
+    @test length(report) == 4
+end
