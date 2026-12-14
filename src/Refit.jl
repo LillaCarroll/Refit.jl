@@ -4,6 +4,7 @@ import BayesianBlocks
 using DensityInterface
 import HDF5
 import Random
+using SpecialFunctions: loggamma
 import Distributions
 using Distributions: Normal, Uniform, UnivariateDistribution, truncated
 using IntervalSets
@@ -32,7 +33,7 @@ export uniform_binning_with_peaks, bayesian_blocks_binning
 export GeneralisedHistogram, get_weights, get_histogram
 export build_forward_model, scale_component
 export sum_constrained_activities
-export poisson_likelihood, build_likelihood
+export poisson_likelihood, mc_stat_likelihood, build_likelihood
 export get_max_norm, get_max_activity, get_priors, build_prior_dist
 export read_hist, read_pdf, read_generalised_hist, read_generalised_pdf
 export SimProd, simids, pdf_file, has_pdf, pdf_groups, cut_groups, hpge_groups
