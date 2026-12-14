@@ -20,6 +20,13 @@ simulated spectrum that depends on fit parameters, for example the thickness of 
 layer. At each evaluation it is interpolated at the values of these parameters in
 `params`, then treated like a `Histogram`.
 
+A component with a `Histogram` can also have `variance = histogram`: the variance of each
+bin of its `pdf` from the finite number of simulated events, with the same bins, as read
+by [`read_pdf`](@ref) with `variance = true`. For example `(pdf = h, variance = v)`, with
+`activity` and `analytic` as above. It is used for the variance of the prediction (see
+below) and does not change the prediction. A component without it is treated as exact.
+It is not yet supported for a `GeneralisedHistogram`.
+
 `params` is the named tuple of all fit parameters, in any order. The prediction of a
 component in bin `i` is `activity * norm * g(E_i, params) * counts[i]`, with `g = 1`
 without `analytic`, and `g(E_i, params) * width_i` for an analytic component with no
@@ -56,6 +63,16 @@ Returns `(forward_model, bin_edges)`:
 - `forward_model(params)`: predicted counts per kept bin
 - `forward_model(params, Val(:by_component))`: a named tuple with the predicted counts
   of each component, in the order of the sorted names
+- `forward_model(params, Val(:with_variance))`: `(counts = ..., variance = ...)`, the
+  predicted counts per kept bin and their variance from the finite number of simulated
+  events, for [`mc_stat_likelihood`](@ref)
+
+The variance of a component in bin `i` is `(activity * norm * g(E_i, params))^2` times the
+variance of its simulated spectrum in the bin, which is the sum of the variances of the
+bins merged by `binning`. The variance of the model is the sum over the components,
+which are separate simulations. Components that share the same `variance` histogram (the
+same object, as after [`scale_component`](@ref)) come from one simulation: their factors
+are added before they are squared. The bins are treated as independent.
 
 The time per call grows with the number of bins times the number of components. An
 `activity` function adds about 0.1 microseconds per call, an `analytic` function a call
@@ -89,6 +106,16 @@ function build_forward_model(
     ]
     bin_low, bin_high = _model_bin_edges(selected, edges; binning, e_low, e_high)
     width = bin_high .- bin_low
+    # the variance of the simulated spectra in the same bins, times `norm^2` as the
+    # counts are times `norm`. Merged bins add their variances, so the variance histogram
+    # is rebinned like the spectrum. The components that share a variance histogram are
+    # one simulation, and form one group
+    variance_groups = @NamedTuple{members::Vector{Int}, variance::Vector{Float64}}[]
+    for hist in unique(objectid, [s.variance for s in specs if !isnothing(s.variance)])
+        members = findall(s -> s.variance === hist, specs)
+        in_bins = first(select_bins(hist; binning, e_low, e_high)) .* norm^2
+        push!(variance_groups, (members = members, variance = in_bins))
+    end
     # the energies in keV at which analytic functions are evaluated, `points_per_bin` of
     # them in every bin: the centres of that many equal parts of the bin
     energies = [
@@ -135,6 +162,9 @@ function build_forward_model(
         end
         return a
     end
+
+    # for the factor `a * g` alone, in place of the counts of a component
+    unit_counts = ones(length(bin_low))
 
     # add `a * g * c` in every bin, with `g` the average of `g(E, params)` over the
     # energies of the bin. This is a function of its own so that Julia looks up which
@@ -185,6 +215,43 @@ function build_forward_model(
         end
         return NamedTuple{names}(Tuple(parts))
     end
+    # the sum of all components and its variance. The counts are added in the same order
+    # as without the variance, so they are exactly the same numbers
+    function forward_model(params::NamedTuple, ::Val{:with_variance})
+        a = activities(params)
+        T = _number_type(params)
+        pred = zeros(T, length(bin_low))
+        for k in no_analytic
+            if is_ghist[k]
+                _add_interpolated!(pred, a[k], ghists[k], params)
+            else
+                pred .+= a[k] .* counts[k]
+            end
+        end
+        # what multiplies the simulated counts of each component in every bin: its
+        # activity, times its analytic function if it has one
+        factors = Vector{Vector{T}}(undef, length(names))
+        for (g, k) in zip(analytic_funcs, with_analytic)
+            f = add_analytic!(zeros(T, length(bin_low)), a[k], g, unit_counts, params)
+            c = is_ghist[k] ? get_weights(ghists[k], params) : counts[k]
+            pred .+= f .* c
+            factors[k] = f
+        end
+        variance = zeros(T, length(bin_low))
+        total = Vector{T}(undef, length(bin_low))
+        for group in variance_groups
+            fill!(total, zero(T))
+            for k in group.members
+                if isassigned(factors, k)
+                    total .+= factors[k]
+                else
+                    total .+= a[k]
+                end
+            end
+            variance .+= total .^ 2 .* group.variance
+        end
+        return (counts = pred, variance = variance)
+    end
     return forward_model, (low = bin_low, high = bin_high)
 end
 
@@ -209,16 +276,18 @@ _times(gh::GeneralisedHistogram, norm) =
     GeneralisedHistogram(gh.bin_edges, gh.grid, map(c -> c .* norm, gh.counts))
 
 # a component is a Histogram or a GeneralisedHistogram, or a named tuple with a `pdf`
-# and/or an `analytic` function, and an `activity` function if it has a `pdf`
+# and/or an `analytic` function, and an `activity` function if it has a `pdf`. A `pdf`
+# that is a Histogram can come with a `variance`, a histogram with the same bins
 _component_spec(pdf::Union{Histogram{<:Real,1},GeneralisedHistogram}) =
-    (pdf = pdf, activity = nothing, analytic = nothing)
+    (pdf = pdf, activity = nothing, analytic = nothing, variance = nothing)
 function _component_spec(c::NamedTuple)
-    extra = setdiff(keys(c), (:pdf, :activity, :analytic))
+    extra = setdiff(keys(c), (:pdf, :activity, :analytic, :variance))
     isempty(extra) || throw(ArgumentError("unknown component keys $extra"))
     spec = (
         pdf = get(c, :pdf, nothing),
         activity = get(c, :activity, nothing),
         analytic = get(c, :analytic, nothing),
+        variance = get(c, :variance, nothing),
     )
     if isnothing(spec.pdf)
         isnothing(spec.analytic) &&
@@ -226,7 +295,24 @@ function _component_spec(c::NamedTuple)
         isnothing(spec.activity) ||
             throw(ArgumentError("an analytic component with no pdf has no activity"))
     end
+    isnothing(spec.variance) || _check_variance(spec.pdf, spec.variance)
     return spec
+end
+
+# the variance of a simulated spectrum: a histogram with the bins of the spectrum and no
+# negative value
+_check_variance(pdf, variance) =
+    throw(ArgumentError("the variance of a component must be a 1D Histogram"))
+_check_variance(::Nothing, ::Histogram{<:Real,1}) =
+    throw(ArgumentError("a component with a variance needs a pdf"))
+_check_variance(::GeneralisedHistogram, ::Histogram{<:Real,1}) =
+    throw(ArgumentError("a variance is not yet supported for a GeneralisedHistogram"))
+function _check_variance(pdf::Histogram{<:Real,1}, variance::Histogram{<:Real,1})
+    pdf.edges[1] == variance.edges[1] ||
+        throw(ArgumentError("the variance of a component must have the bins of its pdf"))
+    all(>=(0), variance.weights) ||
+        throw(ArgumentError("the variance of a component cannot be negative"))
+    return nothing
 end
 
 # `binning` as what the histograms are rebinned with, an integer or bin edges in keV, and

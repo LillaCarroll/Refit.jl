@@ -1,0 +1,260 @@
+using DensityInterface
+using ForwardDiff
+using LegendHDF5IO
+using Refit
+using StatsBase
+using Test
+
+@testset "read_pdf with variance" begin
+    source = joinpath(@__DIR__, "test_files", "test_histograms.lh5")
+    binning = lh5open(f -> f["hist/binning/axis_0"], source, "r")
+    n_bins = length(read_hist("hist", source).weights)
+    # numbers of simulated events in two groups
+    n1 = Float64.(mod.(1:n_bins, 7))
+    n2 = Float64.(mod.(3 .* (1:n_bins), 5))
+
+    files = [tempname() * ".lh5" for _ = 1:2]
+    for (file, scale, n_prim) in zip(files, [1, 2], [1000, 500])
+        lh5open(file, "w") do f
+            f["pdf/mul_surv/binning/axis_0"] = binning
+            f["pdf/mul_surv/weights"] = scale .* n1
+            f["pdf/mul_other/binning/axis_0"] = binning
+            f["pdf/mul_other/weights"] = scale .* n2
+            f["nr_sim_events"] = n_prim
+        end
+    end
+    file = files[1]
+
+    # the spectrum is the same with and without the variance
+    both = read_pdf(file; variance = true)
+    @test keys(both) == (:pdf, :variance)
+    @test both.pdf == read_pdf(file)
+    @test both.variance isa Histogram
+    @test both.variance.edges == both.pdf.edges
+    # a bin with n events has the variance n, and n / N^2 per primary
+    @test both.variance.weights ≈ n1 ./ 1000^2
+
+    # groups add their variances, each times the square of its weight
+    groups = ["pdf/mul_surv", "pdf/mul_other"]
+    both = read_pdf(file; groups, variance = true)
+    @test both.pdf == read_pdf(file; groups)
+    @test both.variance.weights ≈ (n1 .+ n2) ./ 1000^2
+    both = read_pdf(file; groups, weights = [0.7, 0.3], variance = true)
+    @test both.pdf == read_pdf(file; groups, weights = [0.7, 0.3])
+    @test both.variance.weights ≈ (0.7^2 .* n1 .+ 0.3^2 .* n2) ./ 1000^2
+
+    # no division by the number of primaries
+    both = read_pdf(file; n_prim_field = nothing, variance = true)
+    @test both.pdf.weights == n1
+    @test both.variance.weights == n1
+
+    # several files: the normalised weights 0.75 and 0.25, squared for the variance
+    weighted = Dict(files[1] => 3.0, files[2] => 1.0)
+    both = read_pdf(weighted; variance = true)
+    @test both.pdf == read_pdf(weighted)
+    @test both.variance.weights ≈ 0.75^2 .* n1 ./ 1000^2 .+ 0.25^2 .* (2 .* n1) ./ 500^2
+    # the spectrum of many events has the relative uncertainty 1 / sqrt(events)
+    i = argmax(n1)
+    @test sqrt(read_pdf(file; variance = true).variance.weights[i]) /
+          read_pdf(file).weights[i] ≈ 1 / sqrt(n1[i])
+
+    # negative counts are not numbers of events
+    negative = tempname() * ".lh5"
+    lh5open(negative, "w") do f
+        f["pdf/mul_surv/binning/axis_0"] = binning
+        f["pdf/mul_surv/weights"] = -n1
+        f["nr_sim_events"] = 10
+    end
+    @test_throws ArgumentError read_pdf(negative; variance = true)
+    @test read_pdf(negative).weights ≈ -n1 ./ 10
+end
+
+@testset "forward model with variance" begin
+    edges = 0.0:1000.0:5000.0
+    h1 = Histogram(edges, [1.0, 2.0, 3.0, 4.0, 5.0])
+    v1 = Histogram(edges, [0.1, 0.2, 0.3, 0.4, 0.5])
+    h2 = Histogram(edges, [10.0, 20.0, 30.0, 40.0, 50.0])
+    v2 = Histogram(edges, [1.0, 0.0, 2.0, 0.5, 3.0])
+    components = Dict(:a => (pdf = h1, variance = v1), :b => (pdf = h2, variance = v2))
+    kwargs = (e_low = 1000, e_high = 4000, norm = 2e-3)
+    fm, bin_edges = build_forward_model(components; kwargs...)
+    p = (a = 3.0, b = 0.5)
+
+    # the prediction is not changed by the variances: the same numbers as without them
+    plain, plain_edges = build_forward_model(Dict(:a => h1, :b => h2); kwargs...)
+    @test bin_edges == plain_edges
+    @test fm(p) == plain(p)
+    @test fm(p, Val(:by_component)) == plain(p, Val(:by_component))
+    pred = fm(p, Val(:with_variance))
+    @test keys(pred) == (:counts, :variance)
+    @test pred.counts == fm(p)
+    # (activity * norm)^2 times the variance of the simulated spectrum, summed
+    @test pred.variance ≈
+          (3.0 * 2e-3)^2 .* [0.2, 0.3, 0.4] .+ (0.5 * 2e-3)^2 .* [0.0, 2.0, 0.5]
+    @inferred fm(p, Val(:with_variance))
+    @test fm((b = 0.5, a = 3.0), Val(:with_variance)) == pred
+
+    # a model without variances predicts exactly
+    exact = plain(p, Val(:with_variance))
+    @test exact.counts == plain(p)
+    @test exact.variance == zeros(3)
+    # a component without a variance is exact, the others are not
+    mixed, _ =
+        build_forward_model(Dict(:a => (pdf = h1, variance = v1), :b => h2); kwargs...)
+    @test mixed(p, Val(:with_variance)).counts == plain(p)
+    @test mixed(p, Val(:with_variance)).variance ≈ (3.0 * 2e-3)^2 .* [0.2, 0.3, 0.4]
+
+    # merged bins add their variances
+    for binning in (2, [0.0, 1000.0, 3000.0, 5000.0], [[0, 1000, 2000], [3000, 5000]])
+        merged, merged_edges =
+            build_forward_model(components; e_low = 0, e_high = 5000, binning)
+        expected =
+            get_counts(v1, merged_edges) .* 3.0^2 .+ get_counts(v2, merged_edges) .* 0.5^2
+        @test merged(p, Val(:with_variance)).variance ≈ expected
+        @test merged(p, Val(:with_variance)).counts == merged(p)
+    end
+
+    # an activity function and an analytic function multiply the counts, and their square
+    # the variance. An analytic component with no simulation has no variance
+    g(E, q) = 1 + q.s * E / 1000
+    full = Dict(
+        :a => (pdf = h1, variance = v1),
+        :b => (pdf = h2, variance = v2, activity = q -> 2 * q.c, analytic = g),
+        :flat => (analytic = (E, q) -> q.bkg,),
+    )
+    q = (a = 3.0, c = 0.25, s = 0.2, bkg = 0.004)
+    for points_per_bin in (1, 4)
+        model, e = build_forward_model(full; e_low = 0, e_high = 5000, points_per_bin)
+        pred = model(q, Val(:with_variance))
+        @test pred.counts == model(q)
+        centres = (e.low .+ e.high) ./ 2
+        # g is linear in the energy, so its average over a bin is its value at the centre
+        @test pred.variance ≈
+              3.0^2 .* v1.weights .+ (0.5 .* g.(centres, Ref(q))) .^ 2 .* v2.weights
+        @inferred model(q, Val(:with_variance))
+    end
+
+    # two components of one simulation, with the same variance histogram: their factors
+    # are added before they are squared
+    shared = Dict(
+        :a => (pdf = h1, variance = v1),
+        :a_cut => (pdf = h1, variance = v1, activity = q -> q.a * q.f),
+        :b => (pdf = h2, variance = v2),
+    )
+    model, _ = build_forward_model(shared; e_low = 0, e_high = 5000)
+    q = (a = 3.0, b = 0.5, f = 0.2)
+    pred = model(q, Val(:with_variance))
+    @test pred.counts == model(q)
+    @test pred.variance ≈ (3.0 + 0.6)^2 .* v1.weights .+ 0.5^2 .* v2.weights
+    # with an analytic function: 1 - f of the events in one, f in the other
+    split = Dict(
+        :a => scale_component((pdf = h1, variance = v1), (E, q) -> 1 - q.f),
+        :a_cut => scale_component(
+            (pdf = h1, variance = v1),
+            (E, q) -> q.f;
+            activity = q -> q.a,
+        ),
+    )
+    model, _ = build_forward_model(split; e_low = 0, e_high = 5000)
+    pred = model((a = 3.0, f = 0.2), Val(:with_variance))
+    @test pred.counts ≈ 3.0 .* h1.weights
+    @test pred.variance ≈ 3.0^2 .* v1.weights
+    # the same numbers in another histogram are another simulation
+    copied = Dict(
+        :a => (pdf = h1, variance = v1),
+        :a_cut => (pdf = h1, variance = deepcopy(v1), activity = q -> q.a * q.f),
+    )
+    model, _ = build_forward_model(copied; e_low = 0, e_high = 5000)
+    @test model((a = 3.0, f = 0.2), Val(:with_variance)).variance ≈
+          (3.0^2 + 0.6^2) .* v1.weights
+
+    # scale_component keeps the variance, and only then has the key
+    scaled = scale_component((pdf = h1, variance = v1), (E, q) -> q.f)
+    @test scaled.variance === v1
+    @test !haskey(scale_component(h1, (E, q) -> q.f), :variance)
+
+    # invalid variances
+    other_bins = Histogram(0.0:500.0:2500.0, [0.1, 0.2, 0.3, 0.4, 0.5])
+    @test_throws ArgumentError build_forward_model(
+        Dict(:a => (pdf = h1, variance = other_bins)),
+    )
+    @test_throws ArgumentError build_forward_model(
+        Dict(:a => (pdf = h1, variance = Histogram(edges, [0.1, -0.2, 0.3, 0.4, 0.5]))),
+    )
+    @test_throws ArgumentError build_forward_model(
+        Dict(:a => (pdf = h1, variance = [0.1, 0.2, 0.3, 0.4, 0.5])),
+    )
+    @test_throws ArgumentError build_forward_model(
+        Dict(:flat => (analytic = (E, q) -> 1.0, variance = v1));
+        edges,
+    )
+    gh = GeneralisedHistogram([h1, h2], :x => 0.0:1.0:1.0)
+    @test_throws ArgumentError build_forward_model(Dict(:g => (pdf = gh, variance = v1)))
+
+    # priors are found as for a histogram
+    data = Histogram(edges, [7.0, 2.0, 3.0, 5.0, 1.0])
+    @test get_priors(components, data; e_low = 0, e_high = 5000) ==
+          get_priors(Dict(:a => h1, :b => h2), data; e_low = 0, e_high = 5000)
+
+    # the sum of models adds counts and variances
+    total = summed_model([fm, mixed])
+    @test total(p, Val(:with_variance)).counts == total(p)
+    @test total(p, Val(:with_variance)).variance ≈
+          fm(p, Val(:with_variance)).variance .+ mixed(p, Val(:with_variance)).variance
+end
+
+@testset "build_likelihood with mc_stat" begin
+    edges = 0.0:1000.0:5000.0
+    h1 = Histogram(edges, [1.0, 2.0, 3.0, 4.0, 5.0])
+    v1 = Histogram(edges, [0.1, 0.2, 0.3, 0.4, 0.5])
+    h2 = Histogram(edges, [5.0, 4.0, 3.0, 2.0, 1.0])
+    v2 = Histogram(edges, [0.5, 0.0, 0.3, 0.2, 0.1])
+    components = Dict(
+        :a => (pdf = h1, variance = v1),
+        :b => (
+            pdf = h2,
+            variance = v2,
+            activity = p -> 2 * p.c,
+            analytic = (E, p) -> 1 + p.s * E / 1000,
+        ),
+        :flat => (analytic = (E, p) -> p.bkg,),
+    )
+    model, _ = build_forward_model(components; e_low = 0, e_high = 5000, norm = 0.5)
+    counts = [20.0, 25.0, 30.0, 30.0, 35.0]
+    p = (a = 3.0, c = 1.5, s = 0.2, bkg = 0.004)
+
+    # the default is the Poisson likelihood, as before
+    @test logdensityof(build_likelihood(counts, model), p) ==
+          poisson_likelihood(counts, model(p))
+    @test logdensityof(build_likelihood(counts, model; mc_stat = false), p) ==
+          poisson_likelihood(counts, model(p))
+
+    likelihood = build_likelihood(counts, model; mc_stat = true)
+    pred = model(p, Val(:with_variance))
+    @test logdensityof(likelihood, p) ≈
+          mc_stat_likelihood(counts, pred.counts, pred.variance)
+    @test logdensityof(likelihood, p) != poisson_likelihood(counts, model(p))
+    @inferred logdensityof(likelihood, p)
+
+    # without variances it is the Poisson likelihood
+    exact, _ = build_forward_model(
+        Dict(:a => h1, :b => (pdf = h2, activity = p -> 2 * p.c));
+        e_low = 0,
+        e_high = 5000,
+    )
+    @test logdensityof(build_likelihood(counts, exact; mc_stat = true), p) ==
+          poisson_likelihood(counts, exact(p))
+
+    # the gradient with ForwardDiff against finite differences
+    names = keys(p)
+    f(v) = logdensityof(likelihood, NamedTuple{names}(Tuple(v)))
+    v0 = collect(values(p))
+    gradient = ForwardDiff.gradient(f, v0)
+    step(i) = 1e-6 .* (eachindex(v0) .== i)
+    finite_differences =
+        [(f(v0 .+ step(i)) - f(v0 .- step(i))) / 2e-6 for i in eachindex(v0)]
+    @test gradient ≈ finite_differences rtol = 1e-5
+
+    wrong_length = build_likelihood([1.0, 2.0], model; mc_stat = true)
+    @test_throws DimensionMismatch logdensityof(wrong_length, p)
+end

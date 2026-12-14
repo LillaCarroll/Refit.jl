@@ -199,8 +199,8 @@ function has_pdf(prod::SimProd, simid::Symbol, path::AbstractString)
 end
 
 """
-    read_pdf(prod::SimProd, simid::Symbol; groups = :mul1, hpge_group = :all)
-    read_pdf(prod::SimProd, simids::AbstractVector{Symbol}; groups = :mul1, hpge_group = :all)
+    read_pdf(prod::SimProd, simid::Symbol; groups = :mul1, hpge_group = :all, variance = false)
+    read_pdf(prod::SimProd, simids::AbstractVector{Symbol}; groups = :mul1, hpge_group = :all, variance = false)
 
 Read the spectrum of the simulation `simid` in `prod`, as counts per simulated primary.
 With a vector of `simids`, return a dictionary from each `simid` to its spectrum, which
@@ -215,6 +215,10 @@ event selection is a sum of them.
 histograms whose combination contains all these categories. A vector of such vectors
 selects the histograms matched by any of them, each counted once. `hpge_group` is the
 HPGe group, or a vector of HPGe groups to sum the histograms of all of them.
+
+With `variance = true` each spectrum comes as `(pdf = ..., variance = ...)`, with the
+variance of each bin from the finite number of simulated events, as for
+[`read_pdf`](@ref) of a file. The HPGe groups to sum must then share no detector.
 
 # Examples
 ```julia
@@ -232,13 +236,14 @@ function read_pdf(
     simid::Symbol;
     groups::Union{Symbol,AbstractVector} = :mul1,
     hpge_group::Union{Symbol,AbstractVector} = :all,
+    variance::Bool = false,
 )
     file = pdf_file(prod, simid)
     paths = [h.path for h in _matching_hists(prod, groups, hpge_group)]
     isempty(paths) && throw(
         ArgumentError("no histogram of HPGe group $hpge_group matches $groups in $file"),
     )
-    return read_pdf(file; groups = ["pdf/$p" for p in paths])
+    return read_pdf(file; groups = ["pdf/$p" for p in paths], variance)
 end
 
 function read_pdf(prod::SimProd, simids::AbstractVector{Symbol}; kwargs...)

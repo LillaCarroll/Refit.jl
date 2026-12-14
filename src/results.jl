@@ -340,7 +340,10 @@ bins. For example the model of the sum of the spectra of several detectors or cu
 are fitted together. Like the models it sums, the result is called as
 - `model(params)`: the predicted counts per bin, summed over the models,
 - `model(params, Val(:by_component))`: a named tuple with the predicted counts of each
-  component, summed over the models that have it, in the order of the sorted names.
+  component, summed over the models that have it, in the order of the sorted names,
+- `model(params, Val(:with_variance))`: `(counts = ..., variance = ...)`, the predicted
+  counts and their variance from the finite number of simulated events, both summed
+  over the models. This holds when the models do not share a simulation.
 
 The bins are not checked here: [`sum_spectra`](@ref) checks them.
 """
@@ -351,6 +354,13 @@ function summed_model(models)
         names = Tuple(sort(unique(Iterators.flatten(keys.(parts)))))
         return NamedTuple{names}(
             Tuple(sum(q[n] for q in parts if haskey(q, n)) for n in names),
+        )
+    end
+    function total(p, with_variance::Val{:with_variance})
+        parts = [m(p, with_variance) for m in models]
+        return (
+            counts = sum(q.counts for q in parts),
+            variance = sum(q.variance for q in parts),
         )
     end
     return total

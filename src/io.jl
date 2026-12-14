@@ -53,7 +53,7 @@ function read_scalar(field::String, file::String)
 end
 
 """
-    read_pdf(file; groups = "pdf/mul_surv", weights = nothing, n_prim_field = "nr_sim_events")
+    read_pdf(file; groups = "pdf/mul_surv", weights = nothing, n_prim_field = "nr_sim_events", variance = false)
 
 Read a simulated spectrum from `file`, by default as counts per simulated primary.
 
@@ -62,12 +62,23 @@ are multiplied by `weights` (a vector with one factor per group, by default 1) a
 then divided by the number of simulated primaries stored in the field `n_prim_field`.
 With `n_prim_field = nothing` the sum is not divided.
 To scale by anything else, change the weights of the result: `h.weights ./= factor`.
+
+With `variance = true` the result is `(pdf = ..., variance = ...)`: the spectrum, and a
+histogram with the variance of each of its bins from the finite number of simulated
+events. It is a component of [`build_forward_model`](@ref), for a fit that includes the
+statistical uncertainty of the simulation (see [`mc_stat_likelihood`](@ref)). The
+variance of a bin with `n` simulated events is `n`, so the variance of the result is the
+sum over the groups of `weight^2 * n`, divided by the square of the number of primaries.
+This holds when the histograms in the file are numbers of simulated events, with one
+entry per event, and no event is in two of the `groups`. After scaling the spectrum by a
+`factor`, scale its variance by `factor^2`.
 """
 function read_pdf(
     file::String;
     groups::Union{String,AbstractVector{String}} = "pdf/mul_surv",
     weights::Union{Nothing,AbstractVector{<:Real}} = nothing,
     n_prim_field::Union{String,Nothing} = "nr_sim_events",
+    variance::Bool = false,
 )
     groups = vcat(groups)
     weights = isnothing(weights) ? ones(length(groups)) : weights
@@ -75,16 +86,33 @@ function read_pdf(
         throw(DimensionMismatch("groups and weights differ in length"))
 
     hists = [read_hist(g, file) for g in groups]
+    # from the numbers of simulated events, before they are multiplied by the weights
+    counting = variance ? _counting_variance(hists, weights) : nothing
     for (h, w) in zip(hists, weights)
         h.weights .*= w
     end
     total = add_histograms(hists)
-    isnothing(n_prim_field) || (total.weights ./= read_scalar(n_prim_field, file))
-    return total
+    if !isnothing(n_prim_field)
+        n_primaries = read_scalar(n_prim_field, file)
+        total.weights ./= n_primaries
+        variance && (counting.weights ./= n_primaries^2)
+    end
+    return variance ? (pdf = total, variance = counting) : total
+end
+
+# The variance of the sum of the histograms `hists`, each multiplied by its weight, when
+# each holds numbers of simulated events: a bin with `n` events has the variance `n`, and
+# `weight^2 * n` after it is multiplied by the weight
+function _counting_variance(hists, weights)
+    all(h -> all(>=(0), h.weights), hists) ||
+        throw(ArgumentError("a histogram with negative counts has no counting variance"))
+    return add_histograms([
+        Histogram(h.edges, w^2 .* Float64.(h.weights)) for (h, w) in zip(hists, weights)
+    ])
 end
 
 """
-    read_pdf(files::AbstractDict; groups = "pdf/mul_surv", n_prim_field = "nr_sim_events")
+    read_pdf(files::AbstractDict; groups = "pdf/mul_surv", n_prim_field = "nr_sim_events", variance = false)
 
 Read the same source simulated in several files, for example once per detector type,
 and return the weighted average of the spectra.
@@ -92,19 +120,33 @@ and return the weighted average of the spectra.
 `files` maps each file name to its weight, for example the mass of the detector type.
 The weights are divided by their sum. Each file is read with the single-file method,
 so it is divided by its own number of primaries.
+
+With `variance = true` the result is `(pdf = ..., variance = ...)`, as for one file. The
+files are separate simulations, so the variance is the sum of the variances of the
+files, each multiplied by the square of its normalised weight.
 """
 function read_pdf(
     files::AbstractDict{String,<:Real};
     groups::Union{String,AbstractVector{String}} = "pdf/mul_surv",
     n_prim_field::Union{String,Nothing} = "nr_sim_events",
+    variance::Bool = false,
 )
     total = sum(values(files))
-    hists = map(collect(files)) do (file, w)
-        h = read_pdf(file; groups, n_prim_field)
-        h.weights .*= w / total
-        h
+    parts = map(collect(files)) do (file, w)
+        part = read_pdf(file; groups, n_prim_field, variance)
+        if variance
+            part.pdf.weights .*= w / total
+            part.variance.weights .*= (w / total)^2
+        else
+            part.weights .*= w / total
+        end
+        part
     end
-    return add_histograms(hists)
+    variance || return add_histograms(parts)
+    return (
+        pdf = add_histograms([p.pdf for p in parts]),
+        variance = add_histograms([p.variance for p in parts]),
+    )
 end
 
 """

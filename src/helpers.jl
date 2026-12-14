@@ -47,7 +47,9 @@ The activity of the component is kept. A component that has no `activity` functi
 `Histogram`, or a `GeneralisedHistogram`) gets `activity` if it is given. Its activity
 is otherwise the fit parameter with the name of the component. Give `activity` when the
 scaled component is stored under another name, for example
-`activity = p -> p.K42_holder`.
+`activity = p -> p.K42_holder`. A `variance` of the component is kept as it is: the
+scaled component and the original are then treated as one simulation by the variance of
+[`build_forward_model`](@ref).
 
 ```julia
 components[:K42_holder_lar_ineff] =
@@ -59,5 +61,6 @@ function scale_component(component, g::Function; activity = nothing)
     old = spec.analytic
     analytic = isnothing(old) ? g : (E, p) -> old(E, p) * g(E, p)
     isnothing(spec.pdf) && return (; analytic)
-    return (pdf = spec.pdf, activity = something(spec.activity, Some(activity)), analytic)
+    scaled = (pdf = spec.pdf, activity = something(spec.activity, Some(activity)), analytic)
+    return isnothing(spec.variance) ? scaled : (; scaled..., variance = spec.variance)
 end

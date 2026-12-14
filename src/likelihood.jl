@@ -79,7 +79,7 @@ function _loggamma_diff(k, α)
 end
 
 """
-    build_likelihood(counts, model)
+    build_likelihood(counts, model; mc_stat = false)
 
 Build the Poisson log-likelihood of the measured `counts` as a function of the
 parameters of `model`.
@@ -89,10 +89,24 @@ of `model(params)`. Get it from a histogram with [`get_counts`](@ref), so that t
 bins are the ones the model predicts. `model` comes from
 [`build_forward_model`](@ref).
 
+With `mc_stat = true` the likelihood includes the statistical uncertainty of the
+simulation: it is [`mc_stat_likelihood`](@ref) of the prediction and its variance, from
+`model(params, Val(:with_variance))`. The components of the model need a `variance` for
+this (see [`build_forward_model`](@ref)): one without it is treated as exact, and with
+none the result is the Poisson likelihood.
+
 Returns a log-density function: evaluate it with
 `DensityInterface.logdensityof(likelihood, params)`.
 """
-function build_likelihood(counts::AbstractVector{<:Real}, model::Function)
+function build_likelihood(
+    counts::AbstractVector{<:Real},
+    model::Function;
+    mc_stat::Bool = false,
+)
     likelihood(params::NamedTuple) = poisson_likelihood(counts, model(params))
-    return logfuncdensity(likelihood)
+    function likelihood_mc_stat(params::NamedTuple)
+        pred = model(params, Val(:with_variance))
+        return mc_stat_likelihood(counts, pred.counts, pred.variance)
+    end
+    return logfuncdensity(mc_stat ? likelihood_mc_stat : likelihood)
 end
