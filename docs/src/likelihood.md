@@ -96,11 +96,79 @@ the logarithm, so the result stays finite. A negative prediction has no Poisson
 probability, and the log-likelihood is then `-Inf`, so that a sampler or an optimiser
 rejects these parameters.
 
-!!! warning "The statistical uncertainty of the simulation is not included"
-    The likelihood treats the simulated spectra as exact. Their statistical
-    fluctuations are not part of the uncertainty of the result. Simulate enough primaries
-    that these fluctuations are small compared with those of the data. For a
-    [generalised histogram](generalised_hist.md), this holds at every grid point.
+!!! warning "By default the simulated spectra are taken as exact"
+    The Poisson likelihood treats the simulated spectra as exact: their statistical
+    fluctuations are not part of the uncertainty of the result. This is fine when the
+    simulation is much larger than the data. If it is not, include its uncertainty as
+    described in the next section. This is not yet adapted to a
+    [generalised histogram](generalised_hist.md), so simulate enough primaries at every
+    grid point.
+
+## Statistical uncertainty of the simulation
+
+A simulated spectrum comes from a finite number of events, so the prediction of the
+model has a statistical uncertainty of its own. `build_likelihood` can include it:
+
+```julia
+# the spectra with the variance of each bin
+components = Dict(
+    :K40 => read_pdf("K40-tier_pdf.lh5"; variance = true),
+    :Tl208 => read_pdf("Tl208-tier_pdf.lh5"; variance = true),
+)
+model, bin_edges = build_forward_model(components; e_low = 500, e_high = 3200)
+
+counts = get_counts(data, bin_edges)
+likelihood = build_likelihood(counts, model; likelihood = :ms)
+```
+
+`read_pdf` with `variance = true` returns the spectrum and the variance of each of its
+bins, `(pdf = ..., variance = ...)` (see
+[Reading simulated spectra](reading.md#Variance-of-a-simulated-spectrum)). The model
+carries the variance along with the prediction: `model(params, Val(:with_variance))`
+returns both. A component without a `variance` is treated as exact, so spectra with and
+without it can be mixed.
+
+The keyword `likelihood` chooses the likelihood of each bin. The default, `:poisson`, is
+the Poisson likelihood above. With `likelihood = :ms` it is [`mc_stat_likelihood`](@ref)
+of the measured counts, the prediction and its variance: the multi-sample likelihood
+(Argüelles, Schneider and Yuan,
+[arXiv:2612.17778](https://arxiv.org/abs/2612.17778)). `likelihood = :eff` uses the
+effective likelihood instead (same authors,
+[arXiv:1901.04645](https://arxiv.org/abs/1901.04645)). Both tend to the Poisson
+likelihood when the variance is small, and they agree when the simulation is much larger
+than the data. With a small simulation the effective likelihood favours the components
+that are simulated with more events, which can shift the result.
+
+A bin whose prediction has no variance has exactly its Poisson likelihood. This is the
+case where no simulated spectrum contributes and the prediction comes from an analytic
+component alone, for example the region above the γ lines in a background fit.
+
+Limitations:
+
+- The bins are treated as independent. If nearly all the events of a simulation are
+  inside the fit range, the intervals come out too wide.
+- Two components made from the same simulation, for example with
+  [`scale_component`](@ref), are only treated as one simulation if they share the same
+  `variance` histogram.
+- A simultaneous fit of several spectra does not know about a simulation that they
+  share.
+- The functions that draw and save the results do not show this uncertainty.
+
+### Bins without simulated events
+
+In a bin where a simulation has no event, its prediction is exactly zero with no
+uncertainty. This is right where the source does not contribute, for example above the
+end of its spectrum. It is wrong where the simulation is just too small: the bin can
+then hide up to about one simulated event, which may stand for many counts in the data.
+[`check_mc_stat`](@ref) finds these bins for given parameters, for example the best
+fit, and prints a warning:
+
+```julia
+check_mc_stat(model, best_fit)
+```
+
+If it warns, use wider bins where the simulation is sparse (see [Binning](binning.md))
+or simulate more events.
 
 ## Simultaneous fits
 

@@ -82,6 +82,35 @@ files = Dict(
 pdf = read_pdf(files; groups = "pdf/mul_surv")
 ```
 
+## Variance of a simulated spectrum
+
+A simulated spectrum has statistical fluctuations, because it comes from a finite number
+of simulated events. With `variance = true`, `read_pdf` also returns the variance of each
+bin, for a fit that includes this uncertainty (see
+[Likelihood](likelihood.md#Statistical-uncertainty-of-the-simulation)):
+
+```@example demo
+spectrum = read_pdf(file; variance = true)
+keys(spectrum)
+```
+
+`spectrum.pdf` is the histogram that `read_pdf` returns without the keyword, and
+`spectrum.variance` a histogram with the same bins. The named tuple can be given as it is
+to `build_forward_model`, as a component.
+
+A bin with `n` simulated events has the variance `n`. So for several groups, the variance
+is the sum of `weight^2 * n` over the groups, divided by the square of the number of
+primaries. For several files it is the sum over the files, each with the square of its
+normalised weight. It works in the same way for the spectra of a legend-simflow
+production cycle (described below).
+
+!!! warning "The variance assumes raw counts"
+    The variance is only right if the histograms in the file are numbers of simulated
+    events: one entry per event, all with the same weight, and no event in two of the
+    groups that are summed. `read_pdf` cannot check this, so make sure that it holds for
+    your files. Histograms that are filled with weighted events, scaled, or filled more
+    than once per event have another variance, which the file does not hold.
+
 ## Spectra from a legend-simflow production cycle
 
 [legend-simflow](https://github.com/legend-exp/legend-simflow) writes one `pdf` tier

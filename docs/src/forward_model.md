@@ -242,6 +242,14 @@ straight line by its values at the two ends of the fit range.
 Like for activity functions, `get_priors` skips the analytic components, and their
 parameters need a prior by hand.
 
+!!! note "The statistical uncertainty of the simulation"
+    A component with a histogram can carry the variance of its bins,
+    `(pdf = histogram, variance = variance)`, as returned by `read_pdf` with
+    `variance = true`. `model(params, Val(:with_variance))` then returns the predicted
+    counts and their variance, for a likelihood that includes the uncertainty of the
+    simulation (see
+    [Likelihood](likelihood.md#Statistical-uncertainty-of-the-simulation)).
+
 !!! note "Each component separately"
     `model(params, Val(:by_component))` returns a named tuple with the predicted counts
     of each component on its own, under the keys of the dictionary and in sorted order,

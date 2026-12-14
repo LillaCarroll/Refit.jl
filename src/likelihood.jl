@@ -27,14 +27,20 @@ variance of that prediction from the finite number of simulated events. For simu
 events with weights `w` in a bin, these are the sum of `w` and the sum of `w^2`. All
 three vectors have one entry per bin.
 
-This is the multi-sample likelihood (L_MS) of Argüelles, Schneider and Yuan,
-[arXiv:2612.17778](https://arxiv.org/abs/2612.17778), eq. 4.2. The bins are treated as
-independent. As for [`poisson_likelihood`](@ref), the constant `-log(k!)` term is dropped.
+This is the multi-sample likelihood, L_MS
+([arXiv:2612.17778](https://arxiv.org/abs/2612.17778), eq. 4.2). With
+`m = pred^2 / pred_var` and `β = pred / pred_var`, a bin with `k` observed counts adds
 
-With `method = :eff` it is the effective likelihood (L_Eff) of the same authors,
-[arXiv:1901.04645](https://arxiv.org/abs/1901.04645), which takes the same inputs. The two
-agree when the simulation is much larger than the data. With a small simulation L_Eff
-favours the components that are simulated with more events, which can shift the result.
+    logΓ(k + m + 1/2) - logΓ(m + 1/2) - k log(1 + β) - m log(1 + 1/β)
+
+The bins are treated as independent. As for [`poisson_likelihood`](@ref), the constant
+`-log(k!)` term is dropped.
+
+With `method = :eff` it is the effective likelihood, L_Eff
+([arXiv:1901.04645](https://arxiv.org/abs/1901.04645)), which takes the same inputs. It
+has `m + 1` in place of `m + 1/2` and of the last `m`. The two agree when the simulation
+is much larger than the data. With a small simulation L_Eff favours the components that
+are simulated with more events, which can shift the result.
 
 A bin with `pred_var = 0` gives the same value as [`poisson_likelihood`](@ref), and the
 result tends to it as the variance goes to zero. A bin with `pred = 0` is treated in the
@@ -153,7 +159,7 @@ A bin is flagged when the simulation is empty there and the event weight is more
 `threshold` times the statistical uncertainty of the bin, `sqrt(predicted counts + 1)`.
 Empty bins are fine when the weight is small. They are also fine where the source really
 doesn't contribute, for example above the end of its spectrum. The check can't tell that
-case apart, so look at where the flagged bins are before worrying.
+case apart, so look at where the flagged bins are.
 
 Each simulation with flagged bins gets a warning. To fix it, use wider bins where the
 simulation is sparse (see `binning` in [`build_forward_model`](@ref)) or simulate more

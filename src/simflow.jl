@@ -218,7 +218,8 @@ HPGe group, or a vector of HPGe groups to sum the histograms of all of them.
 
 With `variance = true` each spectrum comes as `(pdf = ..., variance = ...)`, with the
 variance of each bin from the finite number of simulated events, as for
-[`read_pdf`](@ref) of a file. The HPGe groups to sum must then share no detector.
+[`read_pdf`](@ref) of a file. If `hpge_group` is a vector, no detector may be in two of
+the groups: its events would be counted twice, and the variance would be wrong.
 
 # Examples
 ```julia

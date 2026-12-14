@@ -69,9 +69,14 @@ events. It is a component of [`build_forward_model`](@ref), for a fit that inclu
 statistical uncertainty of the simulation (see [`mc_stat_likelihood`](@ref)). The
 variance of a bin with `n` simulated events is `n`, so the variance of the result is the
 sum over the groups of `weight^2 * n`, divided by the square of the number of primaries.
-This holds when the histograms in the file are numbers of simulated events, with one
-entry per event, and no event is in two of the `groups`. After scaling the spectrum by a
-`factor`, scale its variance by `factor^2`.
+After scaling the spectrum by a `factor`, scale its variance by `factor^2`.
+
+!!! warning "The variance assumes raw counts"
+    The variance is only right if the histograms in the file are numbers of simulated
+    events: one entry per event, all with the same weight, and no event in two of the
+    `groups`. `read_pdf` cannot check this, so make sure that it holds for your files.
+    Histograms that are filled with weighted events, scaled, or filled more than once per
+    event have another variance, which the file does not hold.
 """
 function read_pdf(
     file::String;
