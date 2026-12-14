@@ -110,3 +110,79 @@ end
         @test grad[i] ≈ (f(up) - f(down)) / 2h rtol = 1e-4
     end
 end
+
+# the effective likelihood in its usual form, without -log(k!), as `mc_stat_reference`
+function mc_stat_reference_eff(k, μ, σ2)
+    return setprecision(BigFloat, 1024) do
+        k, μ, σ2 = big(k), big(μ), big(σ2)
+        α = μ^2 / σ2 + 1
+        β = μ / σ2
+        Float64(α * log(β) + loggamma(k + α) - (k + α) * log1p(β) - loggamma(α))
+    end
+end
+
+@testset "mc_stat_likelihood, effective likelihood" begin
+    # the default is the multi-sample likelihood
+    obs, pred, pred_var = [10, 20, 0], [12.0, 18.0, 0.5], [3.0, 0.2, 0.25]
+    @test mc_stat_likelihood(obs, pred, pred_var; method = :ms) ==
+          mc_stat_likelihood(obs, pred, pred_var)
+    @test_throws ArgumentError mc_stat_likelihood(obs, pred, pred_var; method = :other)
+
+    # agrees with the usual form, from few simulated events to very many
+    for k in (0, 1, 3, 17, 250, 1000, 31234, 2.5e6),
+        μ in (1e-6, 0.3, 0.7, 5.0, 42.5, 990.0, 3.1e4, 2.4e6),
+        weight in
+        (1e-30, 1e-16, 1e-12, 1e-9, 1e-7, 1e-5, 1e-3, 0.02, 0.5, 1.0, 7.0, 1e3, 1e8)
+
+        σ2 = weight * μ
+        ref = mc_stat_reference_eff(k, μ, σ2)
+        @test mc_stat_likelihood([k], [μ], [σ2]; method = :eff) ≈ ref atol =
+            1e-10 * max(1, abs(ref))
+    end
+    @test mc_stat_likelihood(obs, pred, pred_var; method = :eff) ≈
+          sum(mc_stat_reference_eff(k, μ, σ2) for (k, μ, σ2) in zip(obs, pred, pred_var))
+
+    # an exact prediction is the Poisson likelihood, and a small variance tends to it
+    eff(v) = mc_stat_likelihood(obs, pred, v; method = :eff)
+    @test eff(zeros(3)) == poisson_likelihood(obs, pred)
+    @test eff(1e-12 .* pred) ≈ poisson_likelihood(obs, pred)
+    @test eff(fill(5e-324, 3)) ≈ poisson_likelihood(obs, pred)
+
+    # with -log(k!) back in it is a probability of k: the sum over k is 1
+    for (μ, σ2) in ((50.0, 40.0), (0.7, 0.49), (3.0, 30.0))
+        total = sum(
+            exp(mc_stat_likelihood([k], [μ], [σ2]; method = :eff) - loggamma(k + 1.0))
+            for k = 0:4000
+        )
+        @test total ≈ 1
+    end
+
+    # unlike the multi-sample likelihood, it prefers the sample with more simulated events
+    # when the data cannot tell two samples apart: the same line as above
+    along_line = [
+        mc_stat_likelihood(
+            [1000],
+            [1000.0],
+            [2000 * (μs / 2000)^2 + 45 * ((1000 - μs) / 45)^2];
+            method = :eff,
+        ) for μs in (1.0, 100.0, 250.0, 500.0, 900.0, 980.0)
+    ]
+    @test maximum(along_line) - minimum(along_line) > 1
+    @test argmax(along_line) == 6
+
+    # invalid input and derivatives, as for the multi-sample likelihood
+    @test mc_stat_likelihood([1, 2], [1.0, -0.5], [0.1, 0.1]; method = :eff) == -Inf
+    @test_throws DomainError mc_stat_likelihood([1], [1.0], [-0.1]; method = :eff)
+    @inferred mc_stat_likelihood(obs, pred, pred_var; method = :eff)
+    counts = [10, 20, 0, 1000]
+    x0 = [12.0, 18.0, 0.5, 990.0, 3.0, 0.2, 0.25, 50.0]
+    f(x) = mc_stat_likelihood(counts, x[1:4], x[5:8]; method = :eff)
+    grad = ForwardDiff.gradient(f, x0)
+    for i in eachindex(x0)
+        h = 1e-4 * x0[i]
+        up, down = copy(x0), copy(x0)
+        up[i] += h
+        down[i] -= h
+        @test grad[i] ≈ (f(up) - f(down)) / 2h rtol = 1e-4
+    end
+end

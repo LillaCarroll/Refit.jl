@@ -19,7 +19,7 @@ function poisson_likelihood(obs::AbstractVector, pred::AbstractVector)
 end
 
 """
-    mc_stat_likelihood(obs, pred, pred_var)
+    mc_stat_likelihood(obs, pred, pred_var; method = :ms)
 
 Log-likelihood of observed counts `obs` that includes the statistical uncertainty of the
 simulation. `pred` is the predicted number of counts in each bin, and `pred_var` is the
@@ -31,6 +31,11 @@ This is the multi-sample likelihood (L_MS) of Argüelles, Schneider and Yuan,
 [arXiv:2612.17778](https://arxiv.org/abs/2612.17778), eq. 4.2. The bins are treated as
 independent. As for [`poisson_likelihood`](@ref), the constant `-log(k!)` term is dropped.
 
+With `method = :eff` it is the effective likelihood (L_Eff) of the same authors,
+[arXiv:1901.04645](https://arxiv.org/abs/1901.04645), which takes the same inputs. The two
+agree when the simulation is much larger than the data. With a small simulation L_Eff
+favours the components that are simulated with more events, which can shift the result.
+
 A bin with `pred_var = 0` gives the same value as [`poisson_likelihood`](@ref), and the
 result tends to it as the variance goes to zero. A bin with `pred = 0` is treated in the
 same way. A negative prediction gives `-Inf`. A negative variance is an error.
@@ -38,16 +43,22 @@ same way. A negative prediction gives `-Inf`. A negative variance is an error.
 function mc_stat_likelihood(
     obs::AbstractVector,
     pred::AbstractVector,
-    pred_var::AbstractVector,
+    pred_var::AbstractVector;
+    method::Symbol = :ms,
 )
     length(obs) == length(pred) == length(pred_var) ||
         throw(DimensionMismatch("obs, pred and pred_var differ in length"))
+    method in (:ms, :eff) ||
+        throw(ArgumentError("method must be :ms or :eff, not :$method"))
+    # what is added to the effective number of simulated events m in the two places it
+    # appears in the term of a bin: 1/2 and 0 for L_MS, 1 and 1 for L_Eff
+    a, b = method === :ms ? (0.5, 0.0) : (1.0, 1.0)
     # the number type of the prediction, so that derivatives (ForwardDiff) work
     ll = zero(promote_type(eltype(obs), eltype(pred), eltype(pred_var), Float64))
     for (k, μ, σ2) in zip(obs, pred, pred_var)
         μ < 0 && return oftype(ll, -Inf)
         σ2 < 0 && throw(DomainError(σ2, "the variance of a prediction cannot be negative"))
-        ll += _mc_stat_term(k, μ, σ2)
+        ll += _mc_stat_term(k, μ, σ2, a, b)
     end
     return ll
 end
@@ -56,8 +67,10 @@ end
 # m = μ^2 / σ2, the multi-sample likelihood without -log(k!) is
 #     logΓ(k + m + 1/2) - logΓ(m + 1/2) - k log(1 + β) - m log(1 + 1/β)
 # Written like this, no two large terms cancel when the variance is small. The usual form,
-# with m log β against (k + m) log(1 + β), loses accuracy there.
-function _mc_stat_term(k, μ, σ2)
+# with m log β against (k + m) log(1 + β), loses accuracy there. The effective likelihood
+# has m + 1 in place of m + 1/2, and in place of the last m. `a` and `b` are these added
+# numbers.
+function _mc_stat_term(k, μ, σ2, a, b)
     poisson = k * log(μ + eps()) - μ + zero(σ2)
     # an empty prediction, or an exact one
     (μ > 0 && σ2 > 0) || return poisson
@@ -65,7 +78,7 @@ function _mc_stat_term(k, μ, σ2)
     m = μ * β
     # a variance too small for a floating-point number: the Poisson limit
     isfinite(m) || return poisson
-    return _loggamma_diff(k, m + 0.5) - k * log1p(β) - m * log1p(inv(β))
+    return _loggamma_diff(k, m + a) - k * log1p(β) - (m + b) * log1p(inv(β))
 end
 
 # logΓ(α + k) - logΓ(α). For large α both terms are large and nearly equal, so the
@@ -79,21 +92,28 @@ function _loggamma_diff(k, α)
 end
 
 """
-    build_likelihood(counts, model; mc_stat = false)
+    build_likelihood(counts, model; likelihood = :poisson)
 
-Build the Poisson log-likelihood of the measured `counts` as a function of the
-parameters of `model`.
+Build the log-likelihood of the measured `counts` as a function of the parameters of
+`model`, by default the Poisson likelihood.
 
 `counts` is a flat vector with one entry per bin, in the same order as the output
 of `model(params)`. Get it from a histogram with [`get_counts`](@ref), so that the
 bins are the ones the model predicts. `model` comes from
 [`build_forward_model`](@ref).
 
-With `mc_stat = true` the likelihood includes the statistical uncertainty of the
-simulation: it is [`mc_stat_likelihood`](@ref) of the prediction and its variance, from
-`model(params, Val(:with_variance))`. The components of the model need a `variance` for
-this (see [`build_forward_model`](@ref)): one without it is treated as exact, and with
-none the result is the Poisson likelihood.
+`likelihood` chooses the likelihood of each bin:
+- `:poisson`: [`poisson_likelihood`](@ref) of the prediction `model(params)`, which
+  treats the simulated spectra as exact
+- `:ms`: the multi-sample likelihood, which includes the statistical uncertainty of the
+  simulation. It is [`mc_stat_likelihood`](@ref) of the prediction and its variance, from
+  `model(params, Val(:with_variance))`
+- `:eff`: the effective likelihood, the other `method` of [`mc_stat_likelihood`](@ref)
+
+For `:ms` and `:eff` the components of the model need a `variance` (see
+[`build_forward_model`](@ref)): one without it is treated as exact, and with none the
+result is the Poisson likelihood. A bin whose prediction has no variance, for example one
+with only an analytic component, has its Poisson likelihood.
 
 Returns a log-density function: evaluate it with
 `DensityInterface.logdensityof(likelihood, params)`.
@@ -101,21 +121,25 @@ Returns a log-density function: evaluate it with
 function build_likelihood(
     counts::AbstractVector{<:Real},
     model::Function;
-    mc_stat::Bool = false,
+    likelihood::Symbol = :poisson,
 )
-    likelihood(params::NamedTuple) = poisson_likelihood(counts, model(params))
-    function likelihood_mc_stat(params::NamedTuple)
+    likelihood in (:poisson, :ms, :eff) ||
+        throw(ArgumentError("likelihood must be :poisson, :ms or :eff, not :$likelihood"))
+    poisson(params::NamedTuple) = poisson_likelihood(counts, model(params))
+    likelihood === :poisson && return logfuncdensity(poisson)
+    function with_mc_stat(params::NamedTuple)
         pred = model(params, Val(:with_variance))
-        return mc_stat_likelihood(counts, pred.counts, pred.variance)
+        return mc_stat_likelihood(counts, pred.counts, pred.variance; method = likelihood)
     end
-    return logfuncdensity(mc_stat ? likelihood_mc_stat : likelihood)
+    return logfuncdensity(with_mc_stat)
 end
 
 """
     check_mc_stat(model, params; threshold = 0.5)
 
-Check whether empty simulated bins could be a problem for a fit with `mc_stat = true`
-(see [`build_likelihood`](@ref)). `model` comes from [`build_forward_model`](@ref), and
+Check whether empty simulated bins could be a problem for a fit that includes the
+statistical uncertainty of the simulation (`likelihood = :ms` or `:eff` in
+[`build_likelihood`](@ref)). `model` comes from [`build_forward_model`](@ref), and
 `params` are the fit parameters to check at, usually the best fit.
 
 If a simulation has no events in a bin, the model predicts exactly zero there, with no

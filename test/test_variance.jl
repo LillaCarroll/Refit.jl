@@ -226,15 +226,68 @@ end
     # the default is the Poisson likelihood, as before
     @test logdensityof(build_likelihood(counts, model), p) ==
           poisson_likelihood(counts, model(p))
-    @test logdensityof(build_likelihood(counts, model; mc_stat = false), p) ==
+    @test logdensityof(build_likelihood(counts, model; likelihood = :poisson), p) ==
           poisson_likelihood(counts, model(p))
 
-    likelihood = build_likelihood(counts, model; mc_stat = true)
+    likelihood = build_likelihood(counts, model; likelihood = :ms)
     pred = model(p, Val(:with_variance))
     @test logdensityof(likelihood, p) ≈
           mc_stat_likelihood(counts, pred.counts, pred.variance)
     @test logdensityof(likelihood, p) != poisson_likelihood(counts, model(p))
     @inferred logdensityof(likelihood, p)
+
+    # :eff is the effective likelihood
+    effective = build_likelihood(counts, model; likelihood = :eff)
+    @test logdensityof(effective, p) ≈
+          mc_stat_likelihood(counts, pred.counts, pred.variance; method = :eff)
+    @test logdensityof(effective, p) != logdensityof(likelihood, p)
+    @inferred logdensityof(effective, p)
+    @test_throws ArgumentError build_likelihood(counts, model; likelihood = :other)
+
+    # a region where the simulated spectra are empty and only an analytic component
+    # contributes, like the region of the alphas in a background fit: these bins have no
+    # variance, and exactly their Poisson likelihood
+    low = Histogram(edges, [1.0, 2.0, 3.0, 0.0, 0.0])
+    low_variance = Histogram(edges, [0.1, 0.2, 0.3, 0.0, 0.0])
+    with_alphas = Dict(
+        :a => (pdf = low, variance = low_variance),
+        :alphas => (analytic = (E, p) -> p.bkg,),
+    )
+    alpha_model, _ = build_forward_model(with_alphas; e_low = 0, e_high = 5000)
+    alpha_pred = alpha_model(p, Val(:with_variance))
+    @test alpha_pred.variance[4:5] == [0.0, 0.0]
+    @test all(>(0), alpha_pred.counts[4:5])
+    for kind in (:ms, :eff)
+        in_all_bins(c) =
+            logdensityof(build_likelihood(c, alpha_model; likelihood = kind), p)
+        # changing the counts of the last two bins changes the likelihood by as much as
+        # it changes the Poisson likelihood
+        change =
+            in_all_bins([20.0, 25.0, 30.0, 7.0, 2.0]) -
+            in_all_bins([20.0, 25.0, 30.0, 3.0, 9.0])
+        @test change ≈
+              poisson_likelihood([7.0, 2.0], alpha_pred.counts[4:5]) -
+              poisson_likelihood([3.0, 9.0], alpha_pred.counts[4:5])
+    end
+    # a model that predicts nothing in a bin, with or without counts in it
+    nothing_there, _ = build_forward_model(
+        Dict(:a => (pdf = low, variance = low_variance));
+        e_low = 0,
+        e_high = 5000,
+    )
+    for kind in (:ms, :eff),
+        c in ([20.0, 25.0, 30.0, 0.0, 0.0], [20.0, 25.0, 30.0, 2.0, 0.0])
+
+        value = logdensityof(build_likelihood(c, nothing_there; likelihood = kind), p)
+        @test isfinite(value)
+        @test value - logdensityof(build_likelihood(c, nothing_there), p) ≈
+              mc_stat_likelihood(
+            c[1:3],
+            3.0 .* low.weights[1:3],
+            9.0 .* low_variance.weights[1:3];
+            method = kind,
+        ) - poisson_likelihood(c[1:3], 3.0 .* low.weights[1:3])
+    end
 
     # without variances it is the Poisson likelihood
     exact, _ = build_forward_model(
@@ -242,7 +295,7 @@ end
         e_low = 0,
         e_high = 5000,
     )
-    @test logdensityof(build_likelihood(counts, exact; mc_stat = true), p) ==
+    @test logdensityof(build_likelihood(counts, exact; likelihood = :ms), p) ==
           poisson_likelihood(counts, exact(p))
 
     # the gradient with ForwardDiff against finite differences
@@ -255,7 +308,7 @@ end
         [(f(v0 .+ step(i)) - f(v0 .- step(i))) / 2e-6 for i in eachindex(v0)]
     @test gradient ≈ finite_differences rtol = 1e-5
 
-    wrong_length = build_likelihood([1.0, 2.0], model; mc_stat = true)
+    wrong_length = build_likelihood([1.0, 2.0], model; likelihood = :ms)
     @test_throws DimensionMismatch logdensityof(wrong_length, p)
 end
 
