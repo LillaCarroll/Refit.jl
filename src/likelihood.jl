@@ -84,7 +84,11 @@ function _mc_stat_term(k, μ, σ2, a, b)
     m = μ * β
     # a variance too small for a floating-point number: the Poisson limit
     isfinite(m) || return poisson
-    return _loggamma_diff(k, m + a) - k * log1p(β) - (m + b) * log1p(inv(β))
+    # a prediction far below its uncertainty: m is 0 and 1 / β overflows. The last term
+    # then has the limit 0 if b = 0, which the product 0 * Inf would not give
+    exponent = m + b
+    last_term = iszero(exponent) ? zero(exponent) : exponent * log1p(inv(β))
+    return _loggamma_diff(k, m + a) - k * log1p(β) - last_term
 end
 
 # logΓ(α + k) - logΓ(α). For large α both terms are large and nearly equal, so the

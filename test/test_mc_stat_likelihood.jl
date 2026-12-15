@@ -186,3 +186,22 @@ end
         @test grad[i] ≈ (f(up) - f(down)) / 2h rtol = 1e-4
     end
 end
+
+@testset "prediction far below its uncertainty" begin
+    # the prediction is so small that prediction / variance underflows: the likelihood
+    # stays finite and continuous for the multi-sample likelihood, whose limit is
+    # logΓ(k + 1/2) - logΓ(1/2)
+    limit = Refit._loggamma_diff(188, 0.5)
+    for μ in (1e-200, 3.7e-308, 5e-324)
+        @test mc_stat_likelihood([188], [μ], [29.7]) ≈ limit
+        @test mc_stat_likelihood([0], [μ], [29.7]) ≈ 0 atol = 1e-12
+    end
+    # the effective likelihood falls without bound, and is -Inf once 1 / β overflows
+    eff(μ) = mc_stat_likelihood([188], [μ], [29.7]; method = :eff)
+    @test eff(1e-200) < eff(1e-100) < eff(1e-6)
+    @test eff(3.7e-308) == -Inf
+    @test eff(5e-324) == -Inf
+    @test mc_stat_likelihood([188], [1e-6], [29.7]) ≈ limit rtol = 1e-6
+    # next to ordinary bins the sum stays finite
+    @test isfinite(mc_stat_likelihood([188, 10], [3.7e-308, 9.0], [29.7, 2.0]))
+end
