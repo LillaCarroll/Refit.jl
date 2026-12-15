@@ -104,6 +104,21 @@ end
     @test mixed(p, Val(:with_variance)).counts == plain(p)
     @test mixed(p, Val(:with_variance)).variance ≈ (3.0 * 2e-3)^2 .* [0.2, 0.3, 0.4]
 
+    # a generalised histogram has no variance yet and is treated as exact, next to a
+    # histogram with a variance: on its own, and with an analytic function
+    grid = GeneralisedHistogram([h2, h1], :x => 0.0:1.0:1.0)
+    with_grid = Dict(
+        :a => (pdf = h1, variance = v1),
+        :g => grid,
+        :g_scaled => (pdf = grid, activity = q -> q.g, analytic = (E, q) -> q.f),
+    )
+    grid_model, _ = build_forward_model(with_grid; e_low = 0, e_high = 5000)
+    q = (a = 3.0, g = 0.5, f = 0.2, x = 0.3)
+    pred = grid_model(q, Val(:with_variance))
+    @test pred.counts == grid_model(q)
+    @test pred.variance ≈ 3.0^2 .* v1.weights
+    @inferred grid_model(q, Val(:with_variance))
+
     # merged bins add their variances
     for binning in (2, [0.0, 1000.0, 3000.0, 5000.0], [[0, 1000, 2000], [3000, 5000]])
         merged, merged_edges =
