@@ -343,7 +343,10 @@ are fitted together. Like the models it sums, the result is called as
   component, summed over the models that have it, in the order of the sorted names,
 - `model(params, Val(:with_variance))`: `(counts = ..., variance = ...)`, the predicted
   counts and their variance from the finite number of simulated events, both summed
-  over the models. This holds when the models do not share a simulation,
+  over the models. Adding the variances is only right when the models do not share a
+  simulation, as for separate groups of detectors. Models made from the same simulated
+  events, for example two selections of one simulation, fluctuate together, and their
+  summed variance is then too small,
 - `model(params, Val(:event_weights))`: for [`check_mc_stat`](@ref), the simulations of
   all the models, each checked against the prediction of its own model.
 

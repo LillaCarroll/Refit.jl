@@ -90,6 +90,10 @@ end
     @test_throws DimensionMismatch mc_stat_likelihood([1, 2], [1.0], [1.0, 2.0])
     @test_throws DomainError mc_stat_likelihood([1], [1.0], [-0.1])
     @test mc_stat_likelihood([1, 2], [1.0, -0.5], [0.1, 0.1]) == -Inf
+    # a negative variance is an error also when a prediction is negative, in the same
+    # bin or in an earlier one
+    @test_throws DomainError mc_stat_likelihood([1], [-0.5], [-0.1])
+    @test_throws DomainError mc_stat_likelihood([1, 2], [-0.5, 1.0], [0.1, -0.1])
     @test isfinite(mc_stat_likelihood([0], [0.0], [0.0]))
     @test isfinite(mc_stat_likelihood([2], [0.0], [0.0]))
     @test mc_stat_likelihood([2, 5], [3, 4], [1, 2]) isa Float64
@@ -173,6 +177,12 @@ end
     # invalid input and derivatives, as for the multi-sample likelihood
     @test mc_stat_likelihood([1, 2], [1.0, -0.5], [0.1, 0.1]; method = :eff) == -Inf
     @test_throws DomainError mc_stat_likelihood([1], [1.0], [-0.1]; method = :eff)
+    @test_throws DomainError mc_stat_likelihood(
+        [1, 2],
+        [-0.5, 1.0],
+        [0.1, -0.1];
+        method = :eff,
+    )
     @inferred mc_stat_likelihood(obs, pred, pred_var; method = :eff)
     counts = [10, 20, 0, 1000]
     x0 = [12.0, 18.0, 0.5, 990.0, 3.0, 0.2, 0.25, 50.0]

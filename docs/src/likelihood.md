@@ -139,6 +139,60 @@ likelihood when the variance is small, and they agree when the simulation is muc
 than the data. With a small simulation the effective likelihood favours the components
 that are simulated with more events, which can shift the result.
 
+### How it works
+
+The simulation does not give the expected number of counts in a bin, only an estimate
+of it → the prediction ``\mu``, with the variance ``\sigma^2``. Both likelihoods
+average the Poisson probability of the measured counts over the values that the true
+expectation can have, given this estimate. In other words the true expectation of every
+bin is marginalized. Its values are described by a gamma distribution that follows from
+a simulation of ``m = \mu^2 / \sigma^2`` events of the same weight
+``\sigma^2 / \mu``. For one simulation of unweighted events, ``m`` is the number of
+simulated events in the bin. For several simulations in one bin it is an effective
+number.
+
+With ``\beta = \mu / \sigma^2``, a bin with ``k`` measured counts adds
+
+```math
+\ln L = \ln\Gamma(k + m + a) - \ln\Gamma(m + a) - k \ln(1 + \beta)
+        - (m + b) \ln(1 + 1/\beta)
+```
+
+to the log-likelihood, without the constant ``-\ln k!``, where ``a = 1/2`` and
+``b = 0`` for `:ms`, and ``a = b = 1`` for `:eff`.
+
+The two differ only in the prior of the true expectation. The effective likelihood has
+a uniform prior. The multi-sample likelihood has a prior proportional to the inverse of
+the square root of the expectation, times the factor ``\sqrt{1 + \sigma^2/\mu}``,
+which removes the preference of the effective likelihood for the components that are
+simulated with more events. This factor depends on the fit parameters; two consequences
+follow:
+
+- The multi-sample likelihood is not a normalised probability of the measured counts.
+  Summed over ``k``, a bin gives ``\sqrt{1 + \sigma^2/\mu}``, not 1. So pseudo-data
+  cannot be drawn from it, and the evidence of a fit with `likelihood = :ms` cannot be
+  compared between models as for a normalised likelihood, for example in a Bayes
+  factor.
+- In a Bayesian fit it acts as part of the prior: the result is the posterior of a
+  normalised likelihood (the formula above with ``a = b = 1/2``), with the prior of
+  the parameters times this factor in every bin.
+
+### When to trust it
+
+Both likelihoods are approximations made for bins in which every simulation has many
+events. In tests with about ten simulated events per bin in the smaller simulation, a
+fitted activity was off by a few percent on average. They are no substitute for a
+simulation that is large enough: compare the result with that of the Poisson
+likelihood, and take a large difference as a sign that the simulation is too small.
+The exact likelihood for unweighted simulations, which is the profile likelihood of
+Barlow and Beeston (Comput. Phys. Commun. 77 (1993) 219), treats every simulation on its
+own and is not part of Refit.
+
+Bins in which a simulation has no event at all need different treatment (see
+[Bins without simulated events](@ref)). If such a simulation stands for many counts
+per simulated event, the result can be further from the truth than with the Poisson
+likelihood.
+
 A bin whose prediction has no variance has exactly its Poisson likelihood. This is the
 case where no simulated spectrum contributes and the prediction comes from an analytic
 component alone, for example the region above the γ lines in a background fit.
@@ -146,12 +200,18 @@ component alone, for example the region above the γ lines in a background fit.
 Limitations:
 
 - The bins are treated as independent. If nearly all the events of a simulation are
-  inside the fit range, the intervals come out too wide.
+  inside the fit range, the intervals come out too wide. This can be the case for a
+  source inside the detectors, such as 2νββ, when the fit range covers most of its
+  spectrum. The number of simulated events in the fit range is then nearly fixed, but
+  every bin is treated as if it fluctuated on its own, which adds an uncertainty of the
+  normalisation that the simulation does not have. The result is conservative.
 - Two components made from the same simulation, for example with
   [`scale_component`](@ref), are only treated as one simulation if they share the same
   `variance` histogram.
 - A simultaneous fit of several spectra does not know about a simulation that they
-  share.
+  share. [`summed_model`](@ref) adds the variances of its models, which is too small
+  when they are made from the same simulated events, for example two selections of one
+  simulation.
 - The functions that draw and save the results do not show this uncertainty.
 
 ### Bins without simulated events
@@ -161,7 +221,9 @@ uncertainty. This is right where the source does not contribute, for example abo
 end of its spectrum. It is wrong where the simulation is just too small: the bin can
 then hide up to about one simulated event, which may stand for many counts in the data.
 [`check_mc_stat`](@ref) finds these bins for given parameters, for example the best
-fit, and prints a warning:
+fit, and prints a warning. Its criterion is a rule of thumb: it flags an empty bin when
+one simulated event would be worth more than half the statistical uncertainty of the
+bin.
 
 ```julia
 check_mc_stat(model, best_fit)

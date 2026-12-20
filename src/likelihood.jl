@@ -28,7 +28,7 @@ events with weights `w` in a bin, these are the sum of `w` and the sum of `w^2`.
 three vectors have one entry per bin.
 
 This is the multi-sample likelihood, L_MS
-([arXiv:2612.17778](https://arxiv.org/abs/2612.17778), eq. 4.2). With
+([arXiv:2612.17778](https://arxiv.org/abs/2612.17778), Section 4). With
 `m = pred^2 / pred_var` and `β = pred / pred_var`, a bin with `k` observed counts adds
 
     logΓ(k + m + 1/2) - logΓ(m + 1/2) - k log(1 + β) - m log(1 + 1/β)
@@ -45,6 +45,9 @@ are simulated with more events, which can shift the result.
 A bin with `pred_var = 0` gives the same value as [`poisson_likelihood`](@ref), and the
 result tends to it as the variance goes to zero. A bin with `pred = 0` is treated in the
 same way. A negative prediction gives `-Inf`. A negative variance is an error.
+
+L_MS is not a normalised probability of the observed counts: summed over `k`, a bin
+gives `sqrt(1 + pred_var / pred)`, not 1. L_Eff is normalised.
 """
 function mc_stat_likelihood(
     obs::AbstractVector,
@@ -61,12 +64,18 @@ function mc_stat_likelihood(
     a, b = method === :ms ? (0.5, 0.0) : (1.0, 1.0)
     # the number type of the prediction, so that derivatives (ForwardDiff) work
     ll = zero(promote_type(eltype(obs), eltype(pred), eltype(pred_var), Float64))
+    # a negative variance is an error in any bin, also next to a negative prediction, so
+    # the loop goes through all bins before the result is -Inf
+    negative = false
     for (k, μ, σ2) in zip(obs, pred, pred_var)
-        μ < 0 && return oftype(ll, -Inf)
         σ2 < 0 && throw(DomainError(σ2, "the variance of a prediction cannot be negative"))
+        if μ < 0
+            negative = true
+            continue
+        end
         ll += _mc_stat_term(k, μ, σ2, a, b)
     end
-    return ll
+    return negative ? oftype(ll, -Inf) : ll
 end
 
 # The term of one bin. With β = μ / σ2 and the effective number of simulated events
@@ -161,6 +170,7 @@ simulated primaries.
 
 A bin is flagged when the simulation is empty there and the event weight is more than
 `threshold` times the statistical uncertainty of the bin, `sqrt(predicted counts + 1)`.
+This criterion is a rule of thumb, not a test with a known error rate.
 Empty bins are fine when the weight is small. They are also fine where the source really
 doesn't contribute, for example above the end of its spectrum. The check can't tell that
 case apart, so look at where the flagged bins are.
