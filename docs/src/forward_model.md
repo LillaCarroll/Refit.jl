@@ -243,11 +243,11 @@ Like for activity functions, `get_priors` skips the analytic components, and the
 parameters need a prior by hand.
 
 !!! note "The statistical uncertainty of the simulation"
-    A component with a histogram can carry the variance of its bins,
-    `(pdf = histogram, variance = variance)`, as returned by `read_pdf` with
-    `variance = true`. `model(params, Val(:with_variance))` then returns the predicted
-    counts and their variance, for a likelihood that includes the uncertainty of the
-    simulation (see
+    A component with a histogram or a generalised histogram can carry the variance of
+    its bins, `(pdf = histogram, variance = variance)`, as returned by `read_pdf` and
+    `read_generalised_pdf` with `variance = true`. `model(params, Val(:with_variance))`
+    then returns the predicted counts and their variance, for a likelihood that includes
+    the uncertainty of the simulation (see
     [Likelihood](likelihood.md#Statistical-uncertainty-of-the-simulation)).
 
 !!! note "Each component separately"

@@ -102,7 +102,8 @@ A bin with `n` simulated events has the variance `n`. So for several groups, the
 is the sum of `weight^2 * n` over the groups, divided by the square of the number of
 primaries. For several files it is the sum over the files, each with the square of its
 normalised weight. It works in the same way for the spectra of a legend-simflow
-production cycle (described below).
+production cycle (described below), and for `read_generalised_pdf`, which then returns
+the variance as a generalised histogram on the same grid.
 
 !!! warning "The variance assumes raw counts"
     The variance is only right if the histograms in the file are numbers of simulated

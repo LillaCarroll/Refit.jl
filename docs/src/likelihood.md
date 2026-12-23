@@ -100,9 +100,7 @@ rejects these parameters.
     The Poisson likelihood treats the simulated spectra as exact: their statistical
     fluctuations are not part of the uncertainty of the result. This is fine when the
     simulation is much larger than the data. If it is not, include its uncertainty as
-    described in the next section. This is not yet adapted to a
-    [generalised histogram](generalised_hist.md), so simulate enough primaries at every
-    grid point.
+    described in the next section.
 
 ## Statistical uncertainty of the simulation
 
@@ -213,6 +211,49 @@ Limitations:
   when they are made from the same simulated events, for example two selections of one
   simulation.
 - The functions that draw and save the results do not show this uncertainty.
+
+### Spectra on a grid of parameters
+
+A [generalised histogram](generalised_hist.md) carries its variance in the same way.
+`read_generalised_pdf` with `variance = true` returns `(pdf = ..., variance = ...)`,
+where the variance is a generalised histogram on the same grid, with the variance of
+each bin at every grid point:
+
+```julia
+components = Dict(
+    :K42 => read_generalised_pdf("K42-tier_pdf.lh5"; variance = true),
+    :Tl208 => read_pdf("Tl208-tier_pdf.lh5"; variance = true),
+)
+model, bin_edges = build_forward_model(components; e_low = 500, e_high = 3200)
+likelihood = build_likelihood(get_counts(data, bin_edges), model; likelihood = :ms)
+```
+
+At every evaluation the model interpolates the variance at the current values of the
+grid parameters, with [`get_variance`](@ref). The interpolated spectrum is a weighted
+sum of the spectra at the neighbouring grid points, so its variance depends on whether
+these fluctuate together. The keyword `grid_correlation` of `build_forward_model` says
+which:
+
+- `grid_correlation = :full`, the default: they fluctuate together, as when all grid
+  points are made from the same simulated events. The standard deviations are
+  interpolated, and squared. This variance is never too small. If the grid points are
+  in fact independent it is too large, by up to a factor of 2 halfway between two grid
+  points.
+- `grid_correlation = :none`: every grid point is a simulation of its own. The
+  variances are added with the squares of the interpolation weights.
+
+At a grid point both give the variance of that grid point.
+
+!!! warning "The parameters of the grid need a large simulation"
+    The variance describes how much the spectrum fluctuates at given values of the
+    parameters. It does not describe the fluctuations of the difference between
+    neighbouring grid points, and this difference is what tells the fit how the
+    spectrum changes with a parameter of the grid. So with a simulation that is not
+    much larger than the data, the interval of a grid parameter can still come out too
+    narrow, the more so the finer the grid. In tests with the model of the
+    [FCCD tutorial](tutorial_fccd.md), the intervals had the expected coverage
+    with a simulation ten times the size of the data, and too little with a simulation
+    of the size of the data on a fine grid.
 
 ### Bins without simulated events
 
