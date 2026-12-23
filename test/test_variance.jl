@@ -104,7 +104,7 @@ end
     @test mixed(p, Val(:with_variance)).counts == plain(p)
     @test mixed(p, Val(:with_variance)).variance ≈ (3.0 * 2e-3)^2 .* [0.2, 0.3, 0.4]
 
-    # a generalised histogram has no variance yet and is treated as exact, next to a
+    # a generalised histogram without a variance is treated as exact, next to a
     # histogram with a variance: on its own, and with an analytic function
     grid = GeneralisedHistogram([h2, h1], :x => 0.0:1.0:1.0)
     with_grid = Dict(

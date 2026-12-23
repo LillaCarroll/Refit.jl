@@ -30,7 +30,7 @@ include("helpers.jl")
 export rebin_hist, add_histograms, integrate_hist, get_counts, counts_to_histogram
 export select_bins
 export uniform_binning_with_peaks, bayesian_blocks_binning
-export GeneralisedHistogram, get_weights, get_histogram
+export GeneralisedHistogram, get_weights, get_histogram, get_variance
 export build_forward_model, scale_component
 export sum_constrained_activities
 export poisson_likelihood, mc_stat_likelihood, build_likelihood, check_mc_stat

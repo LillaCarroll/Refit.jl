@@ -207,19 +207,25 @@ function read_generalised_hist(group::String, file::String)
 end
 
 """
-    read_generalised_pdf(file; groups = "pdf/mul_surv", weights = nothing, n_prim_field = "nr_sim_events")
+    read_generalised_pdf(file; groups = "pdf/mul_surv", weights = nothing, n_prim_field = "nr_sim_events", variance = false)
 
 Read a simulated spectrum on a grid of parameters from `file`, by default as counts per
 simulated primary. The same as [`read_pdf`](@ref), for a [`GeneralisedHistogram`](@ref):
 the generalised histograms in `groups` are multiplied by `weights` and summed, grid point
 by grid point, then divided by the number of simulated primaries in the field
 `n_prim_field`. All grid points must have the same number of simulated primaries.
+
+With `variance = true` the result is `(pdf = ..., variance = ...)`, as for
+[`read_pdf`](@ref): the variance is a generalised histogram with the variance of each bin
+at every grid point, from the numbers of simulated events. [`get_variance`](@ref)
+interpolates it between the grid points.
 """
 function read_generalised_pdf(
     file::String;
     groups::Union{String,AbstractVector{String}} = "pdf/mul_surv",
     weights::Union{Nothing,AbstractVector{<:Real}} = nothing,
     n_prim_field::Union{String,Nothing} = "nr_sim_events",
+    variance::Bool = false,
 )
     groups = vcat(groups)
     weights = isnothing(weights) ? ones(length(groups)) : weights
@@ -227,6 +233,8 @@ function read_generalised_pdf(
         throw(DimensionMismatch("groups and weights differ in length"))
 
     ghs = [read_generalised_hist(g, file) for g in groups]
+    # from the numbers of simulated events, before they are multiplied by the weights
+    counting = variance ? _counting_variance(ghs, weights) : nothing
     for (gh, w) in zip(ghs, weights)
         foreach(c -> c .*= w, gh.counts)
     end
@@ -234,12 +242,23 @@ function read_generalised_pdf(
     if !isnothing(n_prim_field)
         n_primaries = read_scalar(n_prim_field, file)
         foreach(c -> c ./= n_primaries, total.counts)
+        variance && foreach(c -> c ./= n_primaries^2, counting.counts)
     end
-    return total
+    return variance ? (pdf = total, variance = counting) : total
+end
+
+# the same as for histograms, at every grid point
+function _counting_variance(ghs::AbstractVector{<:GeneralisedHistogram}, weights)
+    all(gh -> all(c -> all(>=(0), c), gh.counts), ghs) ||
+        throw(ArgumentError("a histogram with negative counts has no counting variance"))
+    return add_histograms([
+        GeneralisedHistogram(gh.bin_edges, gh.grid, map(c -> w^2 .* c, gh.counts)) for
+        (gh, w) in zip(ghs, weights)
+    ])
 end
 
 """
-    read_generalised_pdf(files::AbstractDict; groups = "pdf/mul_surv", n_prim_field = "nr_sim_events")
+    read_generalised_pdf(files::AbstractDict; groups = "pdf/mul_surv", n_prim_field = "nr_sim_events", variance = false)
 
 Read the same source simulated in several files, for example once per detector type,
 and return the weighted average of the generalised histograms. The same as the
@@ -248,19 +267,33 @@ method of [`read_pdf`](@ref) for several files.
 `files` maps each file name to its weight, for example the mass of the detector type.
 The weights are divided by their sum. Each file is read with the single-file method,
 so it is divided by its own number of primaries. All files must have the same grid.
+
+With `variance = true` the result is `(pdf = ..., variance = ...)`, as for one file. The
+files are separate simulations, so the variance is the sum of the variances of the
+files, each multiplied by the square of its normalised weight.
 """
 function read_generalised_pdf(
     files::AbstractDict{String,<:Real};
     groups::Union{String,AbstractVector{String}} = "pdf/mul_surv",
     n_prim_field::Union{String,Nothing} = "nr_sim_events",
+    variance::Bool = false,
 )
     total = sum(values(files))
-    ghs = map(collect(files)) do (file, w)
-        gh = read_generalised_pdf(file; groups, n_prim_field)
-        foreach(c -> c .*= w / total, gh.counts)
-        gh
+    parts = map(collect(files)) do (file, w)
+        part = read_generalised_pdf(file; groups, n_prim_field, variance)
+        if variance
+            foreach(c -> c .*= w / total, part.pdf.counts)
+            foreach(c -> c .*= (w / total)^2, part.variance.counts)
+        else
+            foreach(c -> c .*= w / total, part.counts)
+        end
+        part
     end
-    return add_histograms(ghs)
+    variance || return add_histograms(parts)
+    return (
+        pdf = add_histograms([p.pdf for p in parts]),
+        variance = add_histograms([p.variance for p in parts]),
+    )
 end
 
 """

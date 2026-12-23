@@ -1,5 +1,5 @@
 """
-    build_forward_model(components; e_low, e_high, norm, binning, edges, points_per_bin)
+    build_forward_model(components; e_low, e_high, norm, binning, edges, points_per_bin, grid_correlation)
 
 Build a function that maps fit parameters to the predicted counts per energy bin.
 
@@ -20,12 +20,13 @@ simulated spectrum that depends on fit parameters, for example the thickness of 
 layer. At each evaluation it is interpolated at the values of these parameters in
 `params`, then treated like a `Histogram`.
 
-A component with a `Histogram` can also have `variance = histogram`: the variance of each
+A component with a simulated spectrum can also have a `variance`: the variance of each
 bin of its `pdf` from the finite number of simulated events, with the same bins, as read
 by [`read_pdf`](@ref) with `variance = true`. For example `(pdf = h, variance = v)`, with
 `activity` and `analytic` as above. It is used for the variance of the prediction (see
 below) and does not change the prediction. A component without it is treated as exact.
-It is not yet supported for a `GeneralisedHistogram`.
+The variance of a `GeneralisedHistogram` is a `GeneralisedHistogram` with the same grid,
+as read by [`read_generalised_pdf`](@ref) with `variance = true`.
 
 `params` is the named tuple of all fit parameters, in any order. The prediction of a
 component in bin `i` is `activity * norm * g(E_i, params) * counts[i]`, with `g = 1`
@@ -77,6 +78,11 @@ are added before they are squared. The bins are treated as independent. A bin in
 simulation has no event has no variance from it: the prediction of this simulation is
 taken to be exactly zero there. [`check_mc_stat`](@ref) tells when this matters.
 
+The variance of a `GeneralisedHistogram` is interpolated between the grid points with
+[`get_variance`](@ref). `grid_correlation` says whether the spectra at neighbouring grid
+points fluctuate together: `:full` (the default), which is never too small, or `:none`,
+for a grid in which every point is a simulation of its own.
+
 The time per call grows with the number of bins times the number of components. An
 `activity` function adds about 0.1 microseconds per call, an `analytic` function a call
 of the function in every bin.
@@ -89,9 +95,13 @@ function build_forward_model(
     binning::Union{Int,AbstractVector} = 1,
     edges::Union{AbstractVector{<:Real},Nothing} = nothing,
     points_per_bin::Int = 1,
+    grid_correlation::Symbol = :full,
 )
     isempty(components) && throw(ArgumentError("components is empty"))
     points_per_bin >= 1 || throw(ArgumentError("points_per_bin must be at least 1"))
+    grid_correlation in (:full, :none) || throw(
+        ArgumentError("grid_correlation must be :full or :none, not :$grid_correlation"),
+    )
     names = Tuple(sort!(collect(keys(components))))
     specs = [_component_spec(components[k]) for k in names]
     for (name, s) in zip(names, specs)
@@ -115,15 +125,27 @@ function build_forward_model(
     # one simulation, and form one group
     variance_groups =
         @NamedTuple{members::Vector{Int}, variance::Vector{Float64}, event_weight::Float64}[]
+    # the same for the generalised histograms, whose variance is interpolated at every
+    # evaluation
+    grid_variance_groups = @NamedTuple{
+        members::Vector{Int},
+        variance::GeneralisedHistogram,
+        event_weight::Float64,
+    }[]
     for hist in unique(objectid, [s.variance for s in specs if !isnothing(s.variance)])
         members = findall(s -> s.variance === hist, specs)
-        in_bins = first(select_bins(hist; binning, e_low, e_high)) .* norm^2
+        in_bins = first(select_bins(hist; binning, e_low, e_high))
         # what one simulated event adds to the prediction, for an activity of 1: the
         # variance of the whole spectrum over its counts. The spectrum of n events of
         # weight w has the counts n w and the variance n w^2
-        simulated = sum(specs[first(members)].pdf.weights)
-        event_weight = simulated > 0 ? norm * sum(hist.weights) / simulated : 0.0
-        push!(variance_groups, (; members, variance = in_bins, event_weight))
+        simulated = _total(specs[first(members)].pdf)
+        event_weight = simulated > 0 ? norm * _total(hist) / simulated : 0.0
+        if hist isa GeneralisedHistogram
+            variance = _times(in_bins, norm^2)
+            push!(grid_variance_groups, (; members, variance, event_weight))
+        else
+            push!(variance_groups, (; members, variance = in_bins .* norm^2, event_weight))
+        end
     end
     # the energies in keV at which analytic functions are evaluated, `points_per_bin` of
     # them in every bin: the centres of that many equal parts of the bin
@@ -248,16 +270,24 @@ function build_forward_model(
         end
         variance = zeros(T, length(bin_low))
         total = Vector{T}(undef, length(bin_low))
-        for group in variance_groups
+        # the sum of the factors of the components of one simulation
+        function add_factors!(members)
             fill!(total, zero(T))
-            for k in group.members
+            for k in members
                 if isassigned(factors, k)
                     total .+= factors[k]
                 else
                     total .+= a[k]
                 end
             end
-            variance .+= total .^ 2 .* group.variance
+            return total
+        end
+        for group in variance_groups
+            variance .+= add_factors!(group.members) .^ 2 .* group.variance
+        end
+        for group in grid_variance_groups
+            add_factors!(group.members)
+            _add_variance!(variance, total, group.variance, params, grid_correlation)
         end
         return (counts = pred, variance = variance)
     end
@@ -268,7 +298,7 @@ function build_forward_model(
         a = activities(params)
         T = _number_type(params)
         pred = forward_model(params)
-        return map(variance_groups) do group
+        function simulation(group, variance)
             total = zeros(T, length(bin_low))
             for k in group.members
                 if isnothing(specs[k].analytic)
@@ -280,10 +310,18 @@ function build_forward_model(
             return (
                 components = collect(names[group.members]),
                 event_weight = total .* group.event_weight,
-                empty = group.variance .== 0,
+                empty = collect(variance .== 0),
                 counts = pred,
             )
         end
+        of_histograms = [simulation(group, group.variance) for group in variance_groups]
+        # a generalised histogram is empty in a bin where it is at all the grid points
+        # around the parameter values
+        of_grids = [
+            simulation(group, get_variance(group.variance, params)) for
+            group in grid_variance_groups
+        ]
+        return vcat(of_histograms, of_grids)
     end
     return forward_model, (low = bin_low, high = bin_high)
 end
@@ -304,13 +342,25 @@ function _add_interpolated!(pred, a, gh::GeneralisedHistogram, params)
     return pred
 end
 
+# add the variance of the generalised histogram at the parameters, times the square of
+# `total`. A function of its own for the same reason
+function _add_variance!(variance, total, gh::GeneralisedHistogram, params, correlation)
+    variance .+= total .^ 2 .* get_variance(gh, params; correlation)
+    return variance
+end
+
+# the sum of the counts of a simulated spectrum, over all grid points for a generalised
+# histogram
+_total(h::Histogram) = sum(h.weights)
+_total(gh::GeneralisedHistogram) = sum(sum, gh.counts)
+
 # the generalised histogram `gh` with its counts times `norm`
 _times(gh::GeneralisedHistogram, norm) =
     GeneralisedHistogram(gh.bin_edges, gh.grid, map(c -> c .* norm, gh.counts))
 
 # a component is a Histogram or a GeneralisedHistogram, or a named tuple with a `pdf`
 # and/or an `analytic` function, and an `activity` function if it has a `pdf`. A `pdf`
-# that is a Histogram can come with a `variance`, a histogram with the same bins
+# can come with a `variance` of its own kind, with the same bins and the same grid
 _component_spec(pdf::Union{Histogram{<:Real,1},GeneralisedHistogram}) =
     (pdf = pdf, activity = nothing, analytic = nothing, variance = nothing)
 function _component_spec(c::NamedTuple)
@@ -334,12 +384,23 @@ end
 
 # the variance of a simulated spectrum: a histogram with the bins of the spectrum and no
 # negative value
-_check_variance(pdf, variance) =
-    throw(ArgumentError("the variance of a component must be a 1D Histogram"))
-_check_variance(::Nothing, ::Histogram{<:Real,1}) =
+_check_variance(pdf, variance) = throw(
+    ArgumentError(
+        "the variance of a component must be a 1D Histogram, or a GeneralisedHistogram \
+        if its pdf is one",
+    ),
+)
+_check_variance(::Nothing, ::Union{Histogram{<:Real,1},GeneralisedHistogram}) =
     throw(ArgumentError("a component with a variance needs a pdf"))
-_check_variance(::GeneralisedHistogram, ::Histogram{<:Real,1}) =
-    throw(ArgumentError("a variance is not yet supported for a GeneralisedHistogram"))
+function _check_variance(pdf::GeneralisedHistogram, variance::GeneralisedHistogram)
+    pdf.bin_edges == variance.bin_edges ||
+        throw(ArgumentError("the variance of a component must have the bins of its pdf"))
+    pdf.grid == variance.grid ||
+        throw(ArgumentError("the variance of a component must have the grid of its pdf"))
+    all(c -> all(>=(0), c), variance.counts) ||
+        throw(ArgumentError("the variance of a component cannot be negative"))
+    return nothing
+end
 function _check_variance(pdf::Histogram{<:Real,1}, variance::Histogram{<:Real,1})
     pdf.edges[1] == variance.edges[1] ||
         throw(ArgumentError("the variance of a component must have the bins of its pdf"))

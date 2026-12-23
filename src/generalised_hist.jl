@@ -128,6 +128,56 @@ function get_weights(gh::GeneralisedHistogram{N}, params::NamedTuple) where {N}
 end
 
 """
+    get_variance(variance::GeneralisedHistogram, params::NamedTuple; correlation = :full)
+
+Variance per bin of a spectrum interpolated at the parameter values in `params`, from the
+finite number of simulated events. `variance` holds the variance of each bin at every
+grid point, with the grid and bins of the spectrum, as read by
+[`read_generalised_pdf`](@ref) with `variance = true`. `params` is used as in
+[`get_weights`](@ref).
+
+The interpolated spectrum is a weighted sum of the spectra at the corners of the grid
+cell, with weights that add up to 1. Its variance depends on whether these spectra
+fluctuate together:
+- `correlation = :full`: they fluctuate together, so the standard deviations are
+  interpolated with the same weights, and squared. This is right for the events that are
+  in the same bin at all these grid points, for example when the grid is made from the
+  same simulated events and the parameter does not move them
+- `correlation = :none`: they fluctuate independently, so the variances are added with
+  the squares of the weights. This is right when every grid point is a simulation of its
+  own, and also for the bins whose events move to other bins from one grid point to the
+  next
+
+At a grid point both give the variance of that grid point. Between grid points `:full` is
+the larger one, by up to a factor of 2 for two grid points, and never too small. If the
+grid is made from the same events, the true variance lies between the two.
+"""
+function get_variance(
+    gh::GeneralisedHistogram{N},
+    params::NamedTuple;
+    correlation::Symbol = :full,
+) where {N}
+    correlation in (:full, :none) ||
+        throw(ArgumentError("correlation must be :full or :none, not :$correlation"))
+    names = keys(gh.grid)
+    cells = ntuple(d -> _grid_cell(gh.grid[d], params[names[d]], names[d]), Val(N))
+    low = map(first, cells)
+    t = map(last, cells)
+
+    # with full correlation the sum of the standard deviations, squared at the end
+    total = zeros(promote_type(Float64, map(typeof, t)...), length(gh.bin_edges.low))
+    for corner in Iterators.product(ntuple(_ -> (0, 1), Val(N))...)
+        w = prod(ntuple(d -> corner[d] == 1 ? t[d] : 1 - t[d], Val(N)))
+        variance = gh.counts[(low .+ corner)...]
+        for i in eachindex(total)
+            total[i] += correlation === :full ? w * sqrt(variance[i]) : w^2 * variance[i]
+        end
+    end
+    correlation === :full && (total .= total .^ 2)
+    return total
+end
+
+"""
     get_histogram(gh::GeneralisedHistogram, params::NamedTuple)
 
 The histogram of `gh` at the parameter values in `params`, see [`get_weights`](@ref).
