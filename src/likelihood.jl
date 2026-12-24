@@ -96,7 +96,7 @@ function _mc_stat_term(k, μ, σ2, a, b)
     # then has the limit 0 if b = 0, which the product 0 * Inf would not give
     exponent = m + b
     last_term = iszero(exponent) ? zero(exponent) : exponent * log1p(inv(β))
-    return _loggamma_diff(k, m + a) - k * log1p(β) - last_term
+    return _count_term(k, m + a, β) - last_term
 end
 
 # The Poisson term of one bin, as in `poisson_likelihood`, with the number type of the
@@ -104,15 +104,43 @@ end
 # the others
 _poisson_term(k, μ, σ2) = k * log(μ + eps()) - μ + zero(σ2)
 
-# logΓ(α + k) - logΓ(α). For large α both terms are large and nearly equal, so the
-# difference is taken from Stirling's series, in which the large parts cancel exactly
-function _loggamma_diff(k, α)
-    k > 0 || return zero(k * α)
-    α < 1000 && return loggamma(α + k) - loggamma(α)
-    x = α + k
-    return (α - 0.5) * log1p(k / α) + k * log(x) - k + (inv(x) - inv(α)) / 12 -
-           (inv(x)^3 - inv(α)^3) / 360
+# logΓ(α + k) - logΓ(α) - k log(1 + β): the part of the term that depends on the counts.
+# The logarithms take most of the time of the likelihood, so each case uses as few as it
+# can
+function _count_term(k, α, β)
+    k > 0 || return zero(k * α * β)
+    if α >= 10
+        # both log-gamma functions from Stirling's series, in which their large and nearly
+        # equal parts cancel exactly. k log(α + k) and k log(1 + β) are one logarithm
+        x = α + k
+        ix, iα = inv(x), inv(α)
+        series = if α >= 1000
+            (ix - iα) / 12 - (ix^3 - iα^3) / 360
+        else
+            # more terms of the series, so that it holds down to α = 10
+            ix2, iα2 = ix^2, iα^2
+            ix * (
+                1 / 12 - ix2 * (1 / 360 - ix2 * (1 / 1260 - ix2 * (1 / 1680 - ix2 / 1188)))
+            ) -
+            iα * (
+                1 / 12 - iα2 * (1 / 360 - iα2 * (1 / 1260 - iα2 * (1 / 1680 - iα2 / 1188)))
+            )
+        end
+        return (α - 0.5) * log1p(k / α) + k * (log(x / (1 + β)) - 1) + series
+    end
+    if k <= 12 && isinteger(k)
+        # few counts: the ratio of the two gamma functions is a short product
+        product = α
+        for j = 1:(Int(k)-1)
+            product *= α + j
+        end
+        return log(product) - k * log1p(β)
+    end
+    return loggamma(α + k) - loggamma(α) - k * log1p(β)
 end
+
+# logΓ(α + k) - logΓ(α)
+_loggamma_diff(k, α) = _count_term(k, α, zero(α))
 
 """
     build_likelihood(counts, model; likelihood = :poisson)

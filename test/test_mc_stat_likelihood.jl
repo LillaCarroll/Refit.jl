@@ -28,10 +28,18 @@ end
         ref = mc_stat_reference(k, μ, σ2)
         @test mc_stat_likelihood([k], [μ], [σ2]) ≈ ref atol = 1e-10 * max(1, abs(ref))
     end
-    # the two forms of the difference of log-gamma functions meet at α = 1000
-    for α in (999.4, 999.9999, 1000.0, 1000.0001, 1000.6), k in (1, 40, 5000)
+    # the forms of the difference of log-gamma functions meet at α = 10 and α = 1000, and
+    # at 12 counts below α = 10
+    below = (0.5, 3.2, 9.4, 9.9999, 10.0, 10.0001, 10.6, 57.0)
+    above = (999.4, 999.9999, 1000.0, 1000.0001, 1000.6)
+    for α in (below..., above...), k in (1, 2, 11, 12, 13, 40, 5000, 7.5)
         ref = Float64(loggamma(big(α) + k) - loggamma(big(α)))
         @test Refit._loggamma_diff(k, α) ≈ ref atol = 1e-10
+        # with the logarithm of 1 + β, which the series takes in
+        for β in (1e-9, 0.3, 4.0, 2.5e5)
+            ref_β = Float64(loggamma(big(α) + k) - loggamma(big(α)) - k * log1p(big(β)))
+            @test Refit._count_term(k, α, β) ≈ ref_β atol = 1e-10 * max(1, abs(ref_β))
+        end
     end
 
     # several bins are summed
