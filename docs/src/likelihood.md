@@ -137,7 +137,7 @@ likelihood when the variance is small, and they agree when the simulation is muc
 than the data. With a small simulation the effective likelihood favours the components
 that are simulated with more events, which can shift the result.
 
-### How it works
+### Statistical method
 
 The simulation does not give the expected number of counts in a bin, only an estimate
 of it → the prediction ``\mu``, with the variance ``\sigma^2``. Both likelihoods
@@ -175,7 +175,7 @@ follow:
   normalised likelihood (the formula above with ``a = b = 1/2``), with the prior of
   the parameters times this factor in every bin.
 
-### When to trust it
+### Validity
 
 Both likelihoods are approximations made for bins in which every simulation has many
 events. In tests with about ten simulated events per bin in the smaller simulation, a
@@ -195,24 +195,24 @@ A bin whose prediction has no variance has exactly its Poisson likelihood. This 
 case where no simulated spectrum contributes and the prediction comes from an analytic
 component alone, for example the region above the γ lines in a background fit.
 
-Limitations:
+!!! warning "Limitations"
+    - The bins are treated as independent. If nearly all the events of a simulation are
+      inside the fit range, the intervals come out too wide. This can be the case for a
+      source inside the detectors, such as 2νββ, when the fit range covers most of its
+      spectrum. The number of simulated events in the fit range is then nearly fixed,
+      but every bin is treated as if it fluctuated on its own, which adds an uncertainty
+      of the normalisation that the simulation does not have. The result is
+      conservative.
+    - Two components made from the same simulation, for example with
+      [`scale_component`](@ref), are only treated as one simulation if they share the
+      same `variance` histogram.
+    - A simultaneous fit of several spectra does not know about a simulation that they
+      share. [`summed_model`](@ref) adds the variances of its models, which is too small
+      when they are made from the same simulated events, for example two selections of
+      one simulation.
+    - The functions that draw and save the results do not show this uncertainty.
 
-- The bins are treated as independent. If nearly all the events of a simulation are
-  inside the fit range, the intervals come out too wide. This can be the case for a
-  source inside the detectors, such as 2νββ, when the fit range covers most of its
-  spectrum. The number of simulated events in the fit range is then nearly fixed, but
-  every bin is treated as if it fluctuated on its own, which adds an uncertainty of the
-  normalisation that the simulation does not have. The result is conservative.
-- Two components made from the same simulation, for example with
-  [`scale_component`](@ref), are only treated as one simulation if they share the same
-  `variance` histogram.
-- A simultaneous fit of several spectra does not know about a simulation that they
-  share. [`summed_model`](@ref) adds the variances of its models, which is too small
-  when they are made from the same simulated events, for example two selections of one
-  simulation.
-- The functions that draw and save the results do not show this uncertainty.
-
-### Spectra on a grid of parameters
+### Variance of a generalised histogram
 
 A [generalised histogram](generalised_hist.md) carries its variance in the same way.
 `read_generalised_pdf` with `variance = true` returns `(pdf = ..., variance = ...)`,
@@ -244,16 +244,13 @@ which:
 
 At a grid point both give the variance of that grid point.
 
-!!! warning "The parameters of the grid need a large simulation"
+!!! warning "Intervals of grid parameters with a small simulation"
     The variance describes how much the spectrum fluctuates at given values of the
     parameters. It does not describe the fluctuations of the difference between
     neighbouring grid points, and this difference is what tells the fit how the
     spectrum changes with a parameter of the grid. So with a simulation that is not
     much larger than the data, the interval of a grid parameter can still come out too
-    narrow, the more so the finer the grid. In tests with the model of the
-    [FCCD tutorial](tutorial_fccd.md), the intervals had the expected coverage
-    with a simulation ten times the size of the data, and too little with a simulation
-    of the size of the data on a fine grid.
+    narrow, the more so the finer the grid.
 
 ### Bins without simulated events
 
