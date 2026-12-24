@@ -86,19 +86,23 @@ end
 # has m + 1 in place of m + 1/2, and in place of the last m. `a` and `b` are these added
 # numbers.
 function _mc_stat_term(k, μ, σ2, a, b)
-    poisson = k * log(μ + eps()) - μ + zero(σ2)
     # an empty prediction, or an exact one
-    (μ > 0 && σ2 > 0) || return poisson
+    (μ > 0 && σ2 > 0) || return _poisson_term(k, μ, σ2)
     β = μ / σ2
     m = μ * β
     # a variance too small for a floating-point number: the Poisson limit
-    isfinite(m) || return poisson
+    isfinite(m) || return _poisson_term(k, μ, σ2)
     # a prediction far below its uncertainty: m is 0 and 1 / β overflows. The last term
     # then has the limit 0 if b = 0, which the product 0 * Inf would not give
     exponent = m + b
     last_term = iszero(exponent) ? zero(exponent) : exponent * log1p(inv(β))
     return _loggamma_diff(k, m + a) - k * log1p(β) - last_term
 end
+
+# The Poisson term of one bin, as in `poisson_likelihood`, with the number type of the
+# term above. Only a bin without a usable variance needs it, so it is not computed for
+# the others
+_poisson_term(k, μ, σ2) = k * log(μ + eps()) - μ + zero(σ2)
 
 # logΓ(α + k) - logΓ(α). For large α both terms are large and nearly equal, so the
 # difference is taken from Stirling's series, in which the large parts cancel exactly
